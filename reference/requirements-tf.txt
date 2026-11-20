@@ -1,0 +1,15 @@
+# PAB / PCPA environment (TensorFlow). Python 3.10-3.12 recommended.
+# Tested: tensorflow 2.21 + tf_keras 2.21 (Keras 2 compatibility layer that PAB's code needs).
+# tf_keras must match the TensorFlow minor version.
+tensorflow[and-cuda]==2.21.*
+tf_keras==2.21.*
+numpy
+scipy
+scikit-learn
+opencv-python
+pyyaml
+pandas
+tabulate
+pillow
+h5py
+wget

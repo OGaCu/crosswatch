@@ -1,0 +1,12 @@
+data/
+runs/
+runs_smoke/
+third_party/
+.venv*/
+__pycache__/
+*.pyc
+.DS_Store
+*.pt
+*.ckpt
+.env
+
