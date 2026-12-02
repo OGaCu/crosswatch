@@ -56,6 +56,32 @@ gcloud compute instances create $VM \
   feature extraction because it resumes. Save checkpoints when training.)
 - **T4 instead** (cheaper, slower): `--machine-type=n1-standard-8 --accelerator=type=nvidia-tesla-t4,count=1`.
 
+### 3b. When creation fails with "not enough resources" (stockout)
+
+That error means the zone is out of capacity. It is not a quota problem. `scripts/gcp_create_vm.sh` runs the same
+create command, but loops over every US zone that offers an L4 and then every US zone that offers a T4. It writes the
+zone it lands in back to `.env` and to your gcloud config:
+
+```bash
+bash scripts/gcp_create_vm.sh --dry-run            # show the zone order and commands
+bash scripts/gcp_create_vm.sh                      # on-demand, one sweep over all zones
+bash scripts/gcp_create_vm.sh --mode spot --loop   # Spot, re-sweep every 2 min until one sticks
+bash scripts/gcp_create_vm.sh --mode flex          # DWS Flex-start (below)
+```
+
+**DWS Flex-start** (`--mode flex`) creates the VM with `--provisioning-model=FLEX_START`. Instead of failing right
+away, the request waits in a zone's queue for up to `--wait` (2h max). The VM sits in `PENDING` status and starts within
+about 2 minutes of capacity freeing up. The price is discounted from on-demand, and the VM isn't reclaimed at random like Spot (it is stopped for host maintenance, though).
+It runs for at most `--run` (7d max) and is then **stopped**, not deleted, so the disk is kept.
+The script watches each zone for the full wait and then moves on to the next zone.
+
+- **No queue position or ETA.** GCP only reports `PENDING` until the VM runs. The script prints how long it has been
+  waiting. From another terminal: `gcloud compute instances describe $VM --zone <zone> --format='value(status)'`.
+- **Cancel** a queued request by deleting the pending VM: `gcloud compute instances delete $VM --zone <zone>`.
+- **Restarting** after a stop (yours or the 7-day limit) does *not* queue. It fails immediately if the zone is full.
+  So during a crunch, leave the VM running and use the full 7 days.
+- Flex-start uses your **preemptible** GPU quota, the same as Spot (this project has 1 L4 and 1 T4 per region).
+
 ## 4. Connect VS Code to the VM
 
 ```bash
