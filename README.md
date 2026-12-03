@@ -67,7 +67,10 @@ flowchart LR
 | `train.py --model gru` | matched baseline | DINOv2 ped / context / scene + motion |
 | `train.py --model transformer` | temporal attention | same as GRU |
 
-Ablations: `train.py --inputs ped,motion` (any subset of `ped,ctx,scene,motion`).
+Ablations: `train.py --inputs ped,motion` (any subset of `ped,ctx,scene,motion,depth`); `bash scripts/run_ablations.sh`
+runs the standard set for both models × 3 seeds → `runs/ablations.md`. `depth` = per-pedestrian metric depth from
+[DJPAUL25/pie-pedestrian-depth](https://huggingface.co/datasets/DJPAUL25/pie-pedestrian-depth) (research-only licence),
+cached by `uv run python -m crosswatch.depth` (`crosswatch/depth.py`).
 
 ## Protocol (PedestrianActionBenchmark, WACV 2021)
 

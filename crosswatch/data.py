@@ -5,6 +5,7 @@ Feature groups (choose with --inputs):
   ctx    (16, 768)  DINOv2 embedding of the 2x local context crop
   scene  (16, 768)  DINOv2 embedding of the whole frame
   motion (16, 9)    normalised box, centre velocity, log height change, ego speed and its change
+  depth  (16, 6)    metric depth of the pedestrian (HF pie-pedestrian-depth), see crosswatch/depth.py
 """
 from pathlib import Path
 
@@ -65,10 +66,14 @@ class CrossingDataset(Dataset):
     def __init__(self, split, inputs=("ped", "ctx", "scene", "motion"), emb_model="dinov2_vits14", samples=None):
         self.s = samples if samples is not None else S.load(split)
         self.inputs = list(inputs)
-        vis = [g for g in self.inputs if g != "motion"]
+        vis = [g for g in self.inputs if g not in ("motion", "depth")]
         self.feats = load_embeddings(self.s, emb_model, vis) if vis else {}
         if "motion" in self.inputs:
             self.feats["motion"] = motion_features(self.s)
+        if "depth" in self.inputs:
+            from .depth import depth_features
+            self.feats["depth"] = depth_features(split)
+            assert len(self.feats["depth"]) == len(self.s["label"]), "depth cache is stale: rerun python -m crosswatch.depth"
         self.y = self.s["label"].astype(np.float32)
         self.occ = self.s.get("occlusion", np.zeros(self.s["frames"].shape, np.int8))
 
