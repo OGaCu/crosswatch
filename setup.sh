@@ -4,6 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p third_party data/PIE data/cache runs
 
+# Submodules (metric_depth_network)
+git submodule update --init --recursive
+
 # PIE: dataset interface + annotation zips.  PAB: OpenPose keypoints for PCPA + reference code for checks.
 [ -d third_party/PIE ] || git clone --depth 1 https://github.com/aras62/PIE.git third_party/PIE
 [ -d third_party/PedestrianActionBenchmark ] || \

@@ -1,0 +1,3 @@
+[submodule "metric_depth_network"]
+	path = metric_depth_network
+	url = https://github.com/djpaul-dev/metric_depth_network.git
