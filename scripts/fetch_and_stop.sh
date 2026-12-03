@@ -5,14 +5,12 @@
 #   bash scripts/fetch_and_stop.sh --now      # copy right away (no wait), then stop
 #   NO_STOP=1 bash scripts/fetch_and_stop.sh  # copy but leave the VM running
 #
-# Re-runs `gcloud compute config-ssh` itself, so a changed IP after a restart doesn't matter.
-# Model checkpoints (*.pt) are copied too; add --exclude='*.pt' to RSYNC_OPTS to skip them.
+# Copies with tar over gcloud ssh, which works without an external IP (IAP) and after IP changes.
 set -uo pipefail
 VM=${VM:-crosswatch-vm}
 PROJECT=${PROJECT:-crosswatch-515300}
 ZONE=${ZONE:-us-central1-a}
-REMOTE_DIR=${REMOTE_DIR:-crosswatch}
-RSYNC_OPTS=${RSYNC_OPTS:-}
+REMOTE_DIR=${REMOTE_DIR:-crosswatch/crosswatch}   # repo path under ~ on the VM
 cd "$(dirname "$0")/.."
 
 ssh_vm() { gcloud compute ssh "$VM" --project="$PROJECT" --zone="$ZONE" --command="$1" -- -o ServerAliveInterval=30 -q; }
@@ -29,11 +27,8 @@ if [[ "${1:-}" != "--now" ]]; then
   done
 fi
 
-# refresh ~/.ssh/config (the external IP changes on every start), then rsync to its host alias
-gcloud compute config-ssh --project="$PROJECT" --quiet >/dev/null
 mkdir -p runs
-rsync -avz $RSYNC_OPTS -e "ssh -o ServerAliveInterval=30" \
-  "$VM.$ZONE.$PROJECT:$REMOTE_DIR/runs/" runs/ || { echo "rsync failed: VM left running"; exit 1; }
+ssh_vm "tar -C ~/$REMOTE_DIR -czf - runs" | tar -xzf - || { echo "copy failed: VM left running"; exit 1; }
 [[ -f runs/results.md ]] && cp runs/results.md results.md && echo "results.md updated"
 
 if [[ -z "${NO_STOP:-}" ]]; then
