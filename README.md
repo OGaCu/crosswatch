@@ -32,6 +32,19 @@ uv run scripts/demo.py --runs pcpa,dinov2_gru_s0,dinov2_tf_s0 --video set03/vide
 Script docstrings say `python scripts/...`: either prefix with `uv run`, or `source .venv/bin/activate` once and use
 plain `python`. Add packages with `uv add <pkg>` (never `pip install`), then commit `pyproject.toml` and `uv.lock`.
 
+### Optimized models (`optimize` branch)
+
+The v1 DINOv2 models memorise the training set (train loss → 0 by epoch 5). `train.py --opt` adds a regularised
+recipe: PCA-compressed DINOv2 (48 dims), group dropout + feature noise, label smoothing, a smaller model, EMA weights,
+late fusion (motion model + gated visual/depth model, gate starts at 0), checkpoint by validation loss with early
+stopping, and a decision threshold tuned on validation. `depth` uses physical features (time-to-contact, distance to
+the vehicle's path, speed towards it). Every part has its own flag; without `--opt` the v1 results reproduce exactly.
+
+```bash
+bash scripts/run_opt.sh               # 7 input sets x {GRU, Transformer} + 4 recipe ablations, 3 seeds, ensembles
+                                      # -> runs/opt_results.md (vs PCPA paper, our PCPA, v1 runs), runs/opt_compare.md
+```
+
 ## Data flow
 
 ```mermaid
