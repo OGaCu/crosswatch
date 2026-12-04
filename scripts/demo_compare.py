@@ -4,6 +4,7 @@
         --runs pcpa,dinov2_gru_s1,dinov2_tf_s1 --labels "PCPA (baseline),DINOv2 + GRU,DINOv2 + Transformer"
 
 Top-left (ground truth): red box = will cross, blue = won't; countdown to the crossing onset.
+Add --undistort for the fisheye-corrected 960x540 view (crosswatch/undistort.py; crops the far left/right edges).
 Model panels: box green = the model's latest prediction is right, red = wrong (threshold 0.5). Each header shows the running count of correct predictions in this clip
 segment, and the model's whole-test-set accuracy / AUC from metrics.json. Gray box = no prediction yet.
 """
@@ -35,6 +36,8 @@ def main():
     ap.add_argument("--seconds", type=int, default=15)
     ap.add_argument("--slow", type=float, default=1.0, help="playback slow-down factor (2 = half speed)")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--undistort", action="store_true",
+                    help="show the fisheye-corrected 960x540 pinhole view (crops the far left/right edges)")
     a = ap.parse_args()
     runs = a.runs.split(",")
     labels = a.labels.split(",") if a.labels else runs
@@ -72,6 +75,10 @@ def main():
     pw, ph = 768, 432                                          # panel size (16:9)
     hdr = 70
     vw = cv2.VideoWriter(str(raw), cv2.VideoWriter_fourcc(*"mp4v"), C.FPS / a.slow, (2 * pw, 2 * (ph + hdr)))
+    und = None
+    if a.undistort:
+        from crosswatch.undistort import Undistorter
+        und = Undistorter()
     cap = cv2.VideoCapture(str(C.clip_path(set_id, vid_id)))
     cap.set(cv2.CAP_PROP_POS_FRAMES, start)
     latest = {}                                                # (ri, pid) -> prob
@@ -80,13 +87,17 @@ def main():
         ok, img = cap.read()
         if not ok:
             break
+        fb = boxes.get(f, [])
+        if und is not None:
+            img = und.frame(img)
+            fb = [(pid, ub) for pid, ub in ((pid, und.box(b)) for pid, b in fb) if ub is not None]
         for ri, pid, p in preds.get(f, []):
             latest[(ri, pid)] = p
             score[ri][0] += int((p > 0.5) == bool(label[pid])); score[ri][1] += 1
 
-        panels = [panel_truth(img, boxes.get(f, []), label, event, f)]
+        panels = [panel_truth(img, fb, label, event, f)]
         for ri in range(3):
-            panels.append(panel_model(img, boxes.get(f, []), label, latest, ri))
+            panels.append(panel_model(img, fb, label, latest, ri))
         heads = [("Ground truth", "red = will cross   blue = won't cross", WHITE)]
         for ri in range(3):
             c, t = score[ri]

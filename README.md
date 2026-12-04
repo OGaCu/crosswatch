@@ -45,6 +45,20 @@ bash scripts/run_opt.sh               # -> runs/opt_results.md (mean ± std, vs 
 Script docstrings say `python scripts/...`: either prefix with `uv run`, or `source .venv/bin/activate` once and use
 plain `python`. Add packages with `uv add <pkg>` (never `pip install`), then commit `pyproject.toml` and `uv.lock`.
 
+## Sharing results with teammates
+
+Trained runs (checkpoints, predictions, metrics, logs, demo videos) and feature caches can be synced through a
+**private** Hugging Face repo, so teammates skip the 74 GB download and GPU time:
+
+```bash
+uv run hf auth login                                                  # once, write token
+uv run scripts/hf_sync.py push --repo <user-or-org>/crosswatch-artifacts --what runs,cache,figures
+uv run scripts/hf_sync.py pull --repo <user-or-org>/crosswatch-artifacts --what runs,cache   # teammate
+```
+
+Add `dinov2` (embeddings, ~0.5 GB; run the push on the VM where they live) to let teammates retrain the visual models.
+Reproducibility notes for the report: `docs/reproducibility_notes.md`.
+
 ## Data flow
 
 Each box is one module: **bold** = script / module, then what it writes (shapes per sample: 16 observed frames).
