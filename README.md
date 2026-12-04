@@ -145,7 +145,7 @@ PCPA (`train_pcpa.py`) uses its own inputs: crops (16,112,112,3) through C3D, Op
 ## Setups (input sets) compared
 
 `run_opt.sh` trains each of these with `--opt`, for both GRU and Transformer. Each arrow adds input groups to the
-previous setup. Numbers: test `auc` / `F1`, mean of 3 seeds (GRU | Transformer).
+previous setup. Numbers: test `auc` ↑ / `F1` ↑ (higher is better), mean of 3 seeds (GRU | Transformer).
 
 ```mermaid
 flowchart LR
@@ -206,8 +206,9 @@ The v1 DINOv2 models memorise the training set (train loss → 0 by epoch 5). `-
 ## Optimized models: results
 
 Test set, mean ± std over 3 seeds (full table: `runs/opt_results.md`; breakdowns: `runs/opt_compare.md`).
+↑ = higher is better (every metric here lies in 0–1; ± is the spread across seeds, where smaller means more stable).
 
-| run | acc | F1 | auc | auc_pab | recall@fpr0.1 |
+| run | acc ↑ | F1 ↑ | auc ↑ | auc_pab ↑ | recall@fpr0.1 ↑ |
 |---|---|---|---|---|---|
 | PCPA paper (PAB WACV'21) | 0.86 | 0.77 | – | 0.86 | – |
 | our PCPA (`pcpa`, 1 run) | 0.820 | 0.730 | 0.906 | 0.833 | 0.785 |
@@ -223,7 +224,7 @@ Test set, mean ± std over 3 seeds (full table: `runs/opt_results.md`; breakdown
 
 Recipe ablations (GRU, all five groups, one part of `--opt` switched off at a time):
 
-| variant | acc | F1 | auc | auc_pab |
+| variant | acc ↑ | F1 ↑ | auc ↑ | auc_pab ↑ |
 |---|---|---|---|---|
 | full `--opt` | 0.834 ± 0.010 | 0.754 ± 0.010 | 0.925 ± 0.006 | 0.855 ± 0.004 |
 | early fusion (`--fusion early`) | 0.678 ± 0.084 | 0.627 ± 0.054 | 0.892 ± 0.004 | 0.757 ± 0.053 |
