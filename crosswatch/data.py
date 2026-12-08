@@ -5,7 +5,7 @@ Feature groups (choose with --inputs):
   ctx    (16, 768)  DINOv2 embedding of the 2x local context crop
   scene  (16, 768)  DINOv2 embedding of the whole frame
   motion (16, 9)    normalised box, centre velocity, log height change, ego speed and its change
-  depth  (16, 6)    metric depth of the pedestrian (HF pie-pedestrian-depth), see crosswatch/depth.py
+  depth  (16, 8)    physical metric-depth features (HF pie-pedestrian-depth), see crosswatch/depth.py
 """
 from pathlib import Path
 
@@ -72,7 +72,7 @@ class CrossingDataset(Dataset):
             self.feats["motion"] = motion_features(self.s)
         if "depth" in self.inputs:
             from .depth import depth_features
-            self.feats["depth"] = depth_features(split)
+            self.feats["depth"] = depth_features(split, self.s)
             assert len(self.feats["depth"]) == len(self.s["label"]), "depth cache is stale: rerun python -m crosswatch.depth"
         self.y = self.s["label"].astype(np.float32)
         self.occ = self.s.get("occlusion", np.zeros(self.s["frames"].shape, np.int8))
@@ -87,3 +87,23 @@ class CrossingDataset(Dataset):
         x = {g: torch.from_numpy(self.feats[g][i].astype(np.float32)) for g in self.inputs}
         x["occlusion"] = torch.from_numpy(self.occ[i].astype(np.int64))
         return x, torch.tensor(self.y[i])
+
+
+def fit_pca(train, k):
+    """PCA per visual group, fit on the training set only. Returns {group: (mean, components (D,k))}."""
+    out = {}
+    for g in train.inputs:
+        if g in ("motion", "depth") or train.feats[g].shape[-1] <= k:
+            continue
+        x = train.feats[g].reshape(-1, train.feats[g].shape[-1]).astype(np.float32)
+        mu = x.mean(0)
+        evals, evecs = np.linalg.eigh(np.cov(x - mu, rowvar=False))
+        top = np.argsort(evals)[::-1][:k]
+        out[g] = (mu, (evecs[:, top] / np.sqrt(evals[top] + 1e-6)).astype(np.float32))   # whitened
+        print(f"PCA {g}: {x.shape[1]} -> {k} dims, {evals[top].sum() / evals.sum():.0%} variance kept")
+    return out
+
+
+def apply_pca(ds, pca):
+    for g, (mu, w) in pca.items():
+        ds.feats[g] = ((ds.feats[g].astype(np.float32) - mu) @ w).astype(np.float32)

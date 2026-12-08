@@ -12,7 +12,7 @@ VM=${VM:-crosswatch-vm}
 PROJECT=${PROJECT:-crosswatch-515300}
 ZONE=${ZONE:-us-central1-a}
 REMOTE_DIR=${REMOTE_DIR:-crosswatch/crosswatch}   # repo path under ~ on the VM
-DONE_FILE=${DONE_FILE:-DONE}                      # ABL_DONE for scripts/run_ablations.sh
+DONE_FILE=${DONE_FILE:-DONE}                      # ABL_DONE: run_ablations.sh, OPT_DONE: run_opt.sh
 cd "$(dirname "$0")/.."
 
 ssh_vm() { gcloud compute ssh "$VM" --project="$PROJECT" --zone="$ZONE" --command="$1" -- -o ServerAliveInterval=30 -q; }

@@ -7,7 +7,7 @@ so each sample frame is looked up directly. Only geometry columns are read: the 
 labels (cross, action, crossing_point, ...) that would leak the answer.
 
 Cached per split, aligned with samples_{split}.npz: raw (N,16,4) = depth_median, depth_p10, lateral [m], valid.
-`depth_features` turns that into the model input group `depth` (N,16,DEPTH_DIM).
+`depth_features` turns that into the model input group `depth` (N,16,DEPTH_DIM): physical features (v2).
 License: research-only (depth model trained on Apple Depth Pro 2 outputs), see the dataset card.
 """
 import numpy as np
@@ -18,7 +18,7 @@ from . import samples as S
 REPO = "DJPAUL25/pie-pedestrian-depth"
 HF_DIR = C.ROOT / "data" / "depth_hf"
 COLS = ["depth_median_m", "depth_p10_m", "lateral_m"]           # geometry only: never label columns
-DEPTH_DIM = 6
+DEPTH_DIM = 8
 
 
 def download():
@@ -64,17 +64,37 @@ def _smooth(a, k=5):
     return np.median(np.lib.stride_tricks.sliding_window_view(pad, k, axis=1), -1)
 
 
-def depth_features(split):
+def _slope(a):
+    """Least-squares slope per window, in units per second, broadcast to every frame (robust to jitter)."""
+    t = np.arange(a.shape[1], dtype=np.float32) / C.FPS
+    t = t - t.mean()
+    k = ((a - a.mean(1, keepdims=True)) * t).sum(1) / (t ** 2).sum()
+    return np.repeat(k[:, None], a.shape[1], 1)
+
+
+def depth_features(split, samples=None):
+    """Physical depth features (v2), per frame:
+        log depth, |lateral offset| from the camera axis (~ distance to the vehicle's path),
+        closing speed and lateral speed (window slopes, m/s), speed towards the path,
+        log time-to-contact (depth / ego speed), log time to reach the path (|lateral| / speed towards it),
+        valid flag.
+    Box size already encodes distance; these add metric quantities the box cannot give.
+    """
     raw = np.load(C.CACHE_DIR / f"depth_{split}.npz")["raw"]
+    s = samples if samples is not None else S.load(split)
     valid = raw[..., 3]
-    d, p10, lat = (_smooth(_fill(raw[..., j], valid)) for j in range(3))
-    ld = np.log1p(np.maximum(d, 0))
-    diff = lambda a: np.concatenate([np.zeros_like(a[:, :1]), np.diff(a, axis=1)], 1) * C.FPS  # noqa: E731
-    feats = [ld / 4, np.log1p(np.maximum(p10, 0)) / 4, lat / 10,
-             diff(ld),                                   # approach rate (d log depth / dt)
-             diff(lat) / 5,                              # lateral speed, m/s scaled
-             valid]
-    return np.stack(feats, -1).astype(np.float32)           # (N,16,DEPTH_DIM)
+    d, _, lat = (_smooth(_fill(raw[..., j], valid)) for j in range(3))
+    d = np.maximum(d, 0.5)
+    vz, vlat = _slope(d), _slope(lat)                           # m/s; vz < 0 = getting closer
+    toward = -np.sign(lat) * vlat                               # m/s towards the camera axis (> 0 = approaching path)
+    ego = np.maximum(s["speed"].astype(np.float32) / 3.6, 0.5)  # m/s
+    ttc = np.clip(d / ego, 0, 30)
+    t_path = np.clip(np.abs(lat) / np.maximum(toward, 0.1), 0, 30)
+    feats = [np.log1p(d) / 4, np.abs(lat) / 5, vz / 5, vlat / 2, toward / 2,
+             np.log1p(ttc) / 3, np.log1p(t_path) / 3, valid]
+    out = np.stack(feats, -1).astype(np.float32)
+    out[(valid > 0).sum(1) == 0] = 0                             # no depth at all in this window
+    return out                                                  # (N,16,DEPTH_DIM)
 
 
 def main():
