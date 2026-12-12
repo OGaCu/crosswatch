@@ -326,6 +326,9 @@ Pose-specific models (3-seed ensembles; Δ vs `opt_transformer_motion-depth_ens`
   exploratory late-fusion gate test (commit `e664b0c`) supports the recipe's gate starting at 0.
 - Distillation compresses the ensemble into one model (~1.6 ms vs ~5 ms) at the same accuracy; the pose model's extra
   ranking information stays with the pose model, which costs YOLO at inference (~27 ms per pedestrian per frame).
+- Body language (`scripts/pose_timeline.py`, `figures/fig_pose_timeline.png`): crossers mostly wait at the kerb
+  while non-crossers walk past, so trajectory separates them strongly; crossers' legs start moving before their box
+  does (leg-motion AUC 0.48 at 2.4 s → 0.55 at 1.1 s before the event).
 - Most of the best model's errors are standing pedestrians near the car, the natural target for future pose work.
 - Summary and full tables: [`docs/pose_summary.md`](docs/pose_summary.md) and
   [`docs/results/pose/`](docs/results/pose/). Demo videos with skeletons: `runs/pose_demos/` (Hugging Face

@@ -16,7 +16,9 @@ Branch `feature/pose-estimation` · PIE test set, PAB protocol (3,816 samples fr
 5. **Feet carry the most signal.** Knees, ankles and stride are the most informative and most stable body part.
 6. **Highest-accuracy ensemble.** The 10-seed motion + depth + pose ensemble has the highest accuracy of the four
    input combinations (0.885), within noise of the others.
-7. **Interpretability.** Every shared demo video now shows the skeleton the model sees for each pedestrian.
+7. **Interpretability.** Every shared demo video now shows the skeleton the model sees for each pedestrian, and the
+   keypoints show that crossers' legs start moving before their box does (see
+   [Body language before crossing](#body-language-before-crossing)).
 8. **A cheaper deployable model.** Distilling the pose-aware ensemble gives one network with ensemble-level
    accuracy at ~1/3 of the cost.
 
@@ -66,6 +68,33 @@ scores every seed at its own threshold, so no single decision threshold drives t
 
 Earlier 3-seed ensemble comparisons in this branch moved by about ± 0.01 depending on where each ensemble's
 threshold landed; the 10-seed, seed-averaged numbers above are the ones to report.
+
+## Body language before crossing
+
+Every observed pedestrian-frame (74,365 frames, 1,653 pedestrians, all splits) binned by time to the PIE event,
+1.0–2.5 s before it; for each cue, the per-frame AUC of crossers vs non-crossers (0.5 = no difference).
+
+![Body language before crossing](../figures/fig_pose_timeline.png)
+
+- **Trajectory separates by waiting vs walking past.** Crossers' boxes move slower than non-crossers' (0.41 vs 1.23
+  body heights/s; AUC 0.79 at 2.4 s rising to 0.88 at 1.1 s): people about to cross mostly wait at the kerb, while
+  non-crossers walk past along the pavement.
+- **The legs start moving before the box does.** 2.4 s before the event, crossers' knees and ankles move less than
+  non-crossers' (AUC 0.48); the gap flips steadily, and by 1.1 s their legs move more (0.55) while their box is still
+  almost stationary.
+- **Stride is the most consistent body cue** (AUC 0.54–0.57; crossers' feet are further apart), matching feet as the
+  most informative body part.
+- **Head turn is balanced between the groups** (≈ 0.50), and PIE's annotated "looking at traffic" is slightly more
+  frequent for non-crossers walking past (22% vs 16% of frames).
+
+**By prediction horizon** (test set, 10 seeds, seed mean ± sd), pose gives the same pattern at every horizon: about
++0.002 AUC and roughly half the seed-to-seed spread.
+
+| Horizon | motion: AUC / F1 | + pose: AUC / F1 |
+|---|---|---|
+| 1.0–1.3 s | 0.943 ± 0.005 / 0.813 ± 0.014 | 0.946 ± 0.003 / 0.813 ± 0.008 |
+| 1.4–1.7 s | 0.934 ± 0.005 / 0.796 ± 0.016 | 0.936 ± 0.003 / 0.797 ± 0.011 |
+| 1.7–2.0 s | 0.912 ± 0.006 / 0.763 ± 0.018 | 0.914 ± 0.003 / 0.764 ± 0.010 |
 
 ## Which body parts matter
 
@@ -184,6 +213,7 @@ minutes per training configuration). They need the PIE clips and annotations (`b
 | Pose-only ST-GCN + stacking | `bash scripts/run_pose_stack.sh` | `docs/results/pose/pose_stack*.md` |
 | Distillation | `bash scripts/run_pose_distill.sh` | `docs/results/pose/pose_distill*.md` |
 | Error analysis | `python scripts/error_analysis.py --run opt_transformer_motion-depth_ens` | `docs/results/pose/error_analysis.md` |
+| Body language timeline, horizons | `python scripts/pose_timeline.py` (after the 10-seed runs) | `docs/results/pose/pose_timeline.md`, `figures/fig_pose_timeline.png` |
 | Situation-aware stacking | `python scripts/stack.py --situation standing ...` | `docs/results/pose/pose_situation_significance*.md` |
 | Behaviour labels, gate test (exploratory) | code in commit `e664b0c` | `docs/results/pose/pose_aux*.md`, `gate_test*.md` |
 
