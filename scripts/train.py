@@ -74,6 +74,18 @@ def shift_to_half(p, thr):
     return 1 / (1 + np.exp(-logit))
 
 
+def distill_targets(tr, teacher, alpha):
+    """Replace the train targets by alpha * teacher probability + (1 - alpha) * hard label (val/test untouched)."""
+    import pandas as pd
+    soft = pd.read_csv(C.RUNS_DIR / teacher / "train_soft.csv", dtype={"pid": str})
+    look = {(r.set_id, r.vid_id, r.pid, int(r.last_frame)): r.prob for r in soft.itertuples()}
+    s = tr.s
+    keys = zip(s["set_id"], s["vid_id"], s["pid"].astype(str), s["frames"][:, -1].astype(int))
+    t = np.array([look[(str(a), str(b), c, int(d))] for a, b, c, d in keys], np.float32)
+    tr.y = (alpha * t + (1 - alpha) * tr.y).astype(np.float32)
+    print(f"distillation from {teacher}: alpha {alpha}, mean target {tr.y.mean():.3f}")
+
+
 def run(a, seed, data):
     torch.manual_seed(seed); np.random.seed(seed)
     dev = get_device(a.device)
@@ -142,6 +154,8 @@ def run(a, seed, data):
              "latency_ms_per_sample_excl_backbone": latency_ms(final, te, dev)}
     if getattr(final, "aux", None) is not None:
         extra["gate"] = final.gate.item()
+    if a.teacher:
+        extra.update(teacher=a.teacher, kd_alpha=a.kd_alpha)
     M.save_metrics(run_dir / "metrics.json", res, extra)
     print(f"[{name}] TEST (thr {thr:.3f})", M.fmt(res["overall"]))
     return res["overall"]
@@ -175,6 +189,10 @@ def main():
     ap.add_argument("--select", choices=["auc", "loss", "auc_ma3"], default="auc",
                     help="validation criterion for checkpoint choice and early stopping")
     ap.add_argument("--tune-thr", dest="tune_thr", action="store_true", help="threshold = max (F1 + bacc) / 2 on val")
+    ap.add_argument("--teacher", default=None,
+                    help="knowledge distillation: run under runs/ with train_soft.csv (scripts/teacher_soft_labels.py); "
+                         "train targets become kd_alpha * teacher prob + (1 - kd_alpha) * label. Off by default.")
+    ap.add_argument("--kd-alpha", dest="kd_alpha", type=float, default=0.5)
     a = ap.parse_args()
     if a.opt:
         user = {k.split("=")[0].lstrip("-").replace("-", "_") for k in sys.argv[1:] if k.startswith("--")}
@@ -187,6 +205,8 @@ def main():
     a.name = a.name or f"dinov2_{a.model}"
     inputs = a.inputs.split(",")
     data = [CrossingDataset(s, inputs, a.emb) for s in ("train", "val", "test")]
+    if a.teacher:
+        distill_targets(data[0], a.teacher, a.kd_alpha)
     a.pca_state = None
     if a.pca:
         pca = fit_pca(data[0], a.pca)
