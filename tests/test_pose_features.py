@@ -51,6 +51,20 @@ def main():
     assert feats[0, 5, :2 * n].sum() == 0 and feats[0, 5, 2 * n:3 * n].sum() == 0          # missing frame zeroed
     vel = feats[0, :, 3 * n:5 * n]
     assert np.all(vel[5] == 0) and np.all(vel[6] == 0) and np.abs(vel[8]).sum() > 0         # no velocity across gap
+    # feature subsets for ablations
+    n = len(P.JOINTS)
+    assert P.feature_columns("") == list(range(P.POSE_DIM))
+    assert P.feature_columns("intent") == list(range(5 * n, P.POSE_DIM))
+    assert len(P.feature_columns("intent+vel")) == 5 + 2 * n
+    assert len(P.feature_columns("feet")) == 4 * 5 + 1                  # knees + ankles, all blocks, + stride
+    assert len(P.feature_columns("torso")) == 4 * 5 + 2                 # shoulders + hips, + orientation, lean
+    assert len(P.feature_columns("head")) == 1 * 5 + 1                  # nose + head yaw
+    assert len(P.feature_columns("arms")) == 4 * 5 + 1                  # elbows + wrists + wrist raise
+    assert P.feature_columns("feet+intent") == [5 * n + 3]               # stride only
+    try:
+        P.feature_columns("legs"); raise AssertionError("bad token accepted")
+    except ValueError:
+        pass
     print("test_pose_features: all checks passed")
 
 

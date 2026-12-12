@@ -19,6 +19,11 @@ Engineered (5):      shoulder width / torso length   (~0 side-on = walking along
                      stride, ankle separation per leg length (feet apart = walking)
                      wrist-raise, highest wrist above shoulders per torso length (hand gesture / waving)
 Missing / low-confidence joints are 0 with present = 0; engineered terms are 0 when their joints are missing.
+
+Feature subsets for ablations: CW_POSE_FEATS = '+'-joined tokens (default: all 70 dims)
+  blocks  xy, present, vel, intent         e.g. "intent" (5 dims), "intent+vel" (31 dims)
+  parts   head, torso, arms, feet          restrict joints and intent terms to these parts, e.g. "feet"
+                                           (a part token alone = all blocks for that part)
 """
 import os
 
@@ -35,6 +40,9 @@ PARTS = {"head": [NOSE], "torso": [L_SH, R_SH, L_HIP, R_HIP], "arms": [L_EL, R_E
          "feet": [L_KN, R_KN, L_AN, R_AN]}
 N_ENG = 5
 POSE_DIM = len(JOINTS) * 5 + N_ENG
+ENG_NAMES = ["orientation", "lean", "head_yaw", "stride", "wrist_raise"]
+ENG_PART = {"torso": [0, 1], "head": [2], "feet": [3], "arms": [4]}       # which intent terms belong to which part
+BLOCKS = ("xy", "present", "vel", "intent")
 # OpenPose-18 (PAB) -> COCO-17 index, for the joints we use
 OP2COCO = {0: NOSE, 2: R_SH, 3: R_EL, 4: R_WR, 5: L_SH, 6: L_EL, 7: L_WR, 8: R_HIP, 9: R_KN, 10: R_AN,
            11: L_HIP, 12: L_KN, 13: L_AN}
@@ -111,7 +119,29 @@ def engineered(kp):
     return out.astype(np.float32)
 
 
-def pose_features(s, src=None, verbose=True):
+def feature_columns(spec=None):
+    """Column indices of the POSE_DIM vector selected by a CW_POSE_FEATS spec (see module docstring)."""
+    spec = spec if spec is not None else os.environ.get("CW_POSE_FEATS", "")
+    toks = {t.strip() for t in spec.split("+") if t.strip()}
+    bad = toks - set(BLOCKS) - set(PARTS)
+    if bad:
+        raise ValueError(f"unknown CW_POSE_FEATS tokens {sorted(bad)}; use {BLOCKS} and/or {tuple(PARTS)}")
+    blocks = [b for b in BLOCKS if b in toks] or list(BLOCKS)
+    parts = [p for p in PARTS if p in toks] or list(PARTS)
+    joints = [JOINTS.index(j) for p in parts for j in PARTS[p]]
+    eng = sorted(k for p in parts for k in ENG_PART[p])
+    n = len(JOINTS)
+    cols = []
+    for j in sorted(joints):
+        if "xy" in blocks: cols += [2 * j, 2 * j + 1]
+        if "present" in blocks: cols += [2 * n + j]
+        if "vel" in blocks: cols += [3 * n + 2 * j, 3 * n + 2 * j + 1]
+    if "intent" in blocks:
+        cols += [5 * n + k for k in eng]
+    return sorted(cols)
+
+
+def pose_features(s, src=None, verbose=True, spec=None):
     kp = load_keypoints(s, src)
     N, T = kp.shape[:2]
     sel = kp[:, :, JOINTS]                                              # (N,T,13,3)
@@ -123,8 +153,11 @@ def pose_features(s, src=None, verbose=True):
     feats = np.concatenate([xy.reshape(N, T, -1), present.astype(np.float32), vel.reshape(N, T, -1) / 5,
                             engineered(kp)], -1).astype(np.float32)
     assert feats.shape[-1] == POSE_DIM and np.isfinite(feats).all()
+    cols = feature_columns(spec)
     if verbose:
         parts = " ".join(f"{p} {(kp[:, :, j, 2] > 0).mean():.0%}" for p, j in PARTS.items())
+        sel = os.environ.get("CW_POSE_FEATS", "") if spec is None else spec
         print(f"pose[{src or os.environ.get('CW_POSE_SRC', DEFAULT_SRC)}]: "
-              f"{present.any(-1).mean():.1%} of frames with a pose; joints present: {parts}")
-    return feats
+              f"{present.any(-1).mean():.1%} of frames with a pose; joints present: {parts}; "
+              f"features '{sel or 'all'}' -> {len(cols)} dims")
+    return feats[..., cols]
