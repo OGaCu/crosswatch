@@ -10,6 +10,7 @@ What goes where (paths in the repo mirror the project, so `pull` drops files bac
     cache    data/cache/samples_*.npz, data/cache/depth_*.npz            (sample index + depth features, ~2 MB)
     dinov2   data/cache/dinov2_vits14/**                                  (embeddings; needed to retrain visual models)
     crops    data/cache/crops112/**                                       (~3 GB; only for retraining PCPA)
+    pose     data/cache/pose_<model>/*.npz                                (YOLOv8 keypoints, ~13 MB; `pose` input group)
     figures  figures/**
 
 The repo is created PRIVATE. Add teammates on the Hub (or create it under an HF organisation you share).
@@ -28,6 +29,7 @@ GROUPS = {
     "cache": ["data/cache/samples_*.npz", "data/cache/depth_*.npz"],
     "dinov2": ["data/cache/dinov2_vits14/**"],
     "crops": ["data/cache/crops112/**"],
+    "pose": ["data/cache/pose_*/*.npz"],                                  # YOLOv8 keypoints (~13 MB), no videos needed
     "figures": ["figures/**"],
 }
 IGNORE = ["**/*.raw.mp4", "**/.DS_Store", "**/__pycache__/**"]

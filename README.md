@@ -57,6 +57,7 @@ uv run scripts/hf_sync.py pull --repo <user-or-org>/crosswatch-artifacts --what 
 ```
 
 Add `dinov2` (embeddings, ~0.5 GB; run the push on the VM where they live) to let teammates retrain the visual models.
+Add `pose` (YOLOv8 keypoints, ~13 MB) to train with the `pose` input group without the videos or YOLO.
 Reproducibility notes for the report: `docs/reproducibility_notes.md`.
 
 ## Data flow
@@ -112,7 +113,7 @@ flowchart LR
 
 ## Input groups: what each one means
 
-`train.py --inputs` picks any subset of five groups. Each is a per-frame vector over the 16 observed frames.
+`train.py --inputs` picks any subset of six groups (`pose`: see [Pose stream](#pose-stream-yolov8-keypoints)). Each is a per-frame vector over the 16 observed frames.
 Occlusion tags are loaded but **never fed to a model**; they are only used to split the results into visible/occluded.
 
 ```mermaid
@@ -153,6 +154,7 @@ flowchart LR
 | `ped` | DINOv2 on the tight box crop | 768 (48 with PCA) | the pedestrian's appearance: body pose, facing, head turn |
 | `ctx` | DINOv2 on a 2× crop around the box | 768 (48 with PCA) | the local surroundings: kerb, crosswalk, other people |
 | `scene` | DINOv2 on the whole frame | 768 (48 with PCA) | the global road scene |
+| `pose` | YOLOv8m-pose on the annotated box (`scripts/extract_pose.py`) | 70 | head, torso, arm and foot keypoints, their velocities, and 5 intent cues (body orientation, lean, head turn, stride, raised hand) |
 
 PCPA (`train_pcpa.py`) uses its own inputs: crops (16,112,112,3) through C3D, OpenPose (16,36), box (16,4), speed (16,1).
 
@@ -259,6 +261,58 @@ What the numbers say:
 - Gains hold at every horizon: ensemble AUC at 1.0–1.3 s / 1.3–1.7 s / 1.7–2 s before crossing is
   0.947 / 0.939 / 0.916 (opt TF motion+depth) vs 0.913 / 0.905 / 0.900 (our PCPA), and occluded-sample AUC rises
   from 0.880 to 0.921.
+
+## Pose stream (YOLOv8 keypoints)
+
+An optional sixth input group, `pose`, and models built on it. Nothing here changes the existing models: the
+`opt_*` runs reproduce bit-for-bit (same seed, same machine) with and without this code, and every pose option is
+off unless asked for.
+
+```bash
+uv run scripts/hf_sync.py pull --repo g3a/crosswatch-artifacts --what cache,pose    # keypoints, no videos needed
+# or extract them yourself (needs the clips; ~40 min on an M-series Mac):
+uv run scripts/smoke_test_pose.py                 # 3 clips end to end first: unit checks, extraction, training
+uv run scripts/extract_pose.py                    # -> data/cache/pose_yolov8m-pose/<set>_<video>.npz
+
+uv run scripts/train.py --model transformer --opt --inputs motion,depth,pose --seeds 0,1,2 --name my_pose_run
+CW_POSE_FEATS=feet uv run scripts/train.py ...    # feature subsets: xy, present, vel, intent, head, torso, arms, feet
+uv run scripts/train.py --model stgcn --inputs pose --opt --fusion early --group-drop 0 --seeds 0,1,2 --name pose_only_stgcn
+uv run scripts/stack.py --runs opt_transformer_motion-depth_ens,pose_only_stgcn_ens --name stack_md+stgcn
+uv run scripts/bootstrap_compare.py --base opt_transformer_motion-depth_ens --runs stack_md+stgcn
+uv run scripts/demo_compare.py --pose --video set03/video_0010 --start 12040 --seconds 16 --slow 1.5 --runs ...
+```
+
+- **Extraction** (`scripts/extract_pose.py`, `crosswatch/pose_overlay.py`): YOLOv8m-pose runs top-down on a crop
+  around each *annotated* PIE box and keeps the detection that overlaps it most, so keypoints always belong to the
+  labelled pedestrian. A pose is found in 89–94% of sample frames; pedestrians under 80 px tall are the weak spot.
+- **Features** (`crosswatch/pose.py`): 13 joints (nose, shoulders, elbows, wrists, hips, knees, ankles) x (x, y,
+  present, vx, vy) normalised to the box, plus orientation, lean, head yaw, stride and wrist raise = 70 dims.
+- **Models**: `pose` as a fusion input (late fusion, like `depth`); a pose-only ST-GCN (`crosswatch/pose_models.py`,
+  `--model stgcn`); stacking on saved predictions (`scripts/stack.py`, fit on val only); knowledge distillation into a
+  pose-free student (`scripts/teacher_soft_labels.py`, `train.py --teacher ... --kd-alpha ...`).
+- **Pipelines**: `scripts/run_pose_full.sh` (download + extract + main comparison), `run_pose_ablation.sh`,
+  `run_pose_stack.sh`, `run_pose_distill.sh`. Significance: pedestrian-level paired bootstrap
+  (`scripts/bootstrap_compare.py`, 636 test pedestrians, 2000 resamples).
+
+Results (test set; ensembles of 3 seeds unless noted; Δ vs `opt_transformer_motion-depth_ens`, p = bootstrap):
+
+| model | acc ↑ | F1 ↑ | auc ↑ | AP ↑ | note |
+|---|---|---|---|---|---|
+| opt TF motion+depth (previous best) | 0.884 | 0.804 | 0.934 | 0.834 | |
+| + `pose` input, all 70 dims | 0.888 | 0.805 | 0.936 | 0.838 | no metric significant |
+| + `pose` input, feet only | 0.885 | 0.805 | 0.936 | 0.841 | most consistent part; AUC p = 0.05 uncorrected |
+| pose-only ST-GCN | 0.547 | 0.484 | 0.660 | 0.424 | pose alone is a weak cue |
+| stack: previous best + ST-GCN | 0.886 | 0.806 | 0.935 | **0.852** | AP +0.018 (p 0.11); +0.018 vs a pose-free stack (p 0.01) |
+| distilled student, motion+depth only, single model | 0.885 | 0.804 | 0.933 | 0.833 | = ensemble quality at 1/3 the cost, no YOLO |
+
+- Pose adds no significant accuracy / F1 on top of motion + depth: the box trajectory and ego speed already carry most
+  of the 1–2 s crossing intent. Feet (knees, ankles, stride) are the most informative body part.
+- A separate pose model adds complementary *ranking* information (AP +0.02–0.03, borderline significant); it is not
+  recoverable by a pose-free student, so keeping it costs YOLO at inference (~27 ms per pedestrian per frame on MPS).
+- Distillation compresses the 3-seed ensemble into one model (~1.6 ms vs ~5 ms) at the same accuracy; the pose-free
+  teacher gives the same student, so that gain is from distillation, not pose.
+- Full tables: `runs/pose_results.md`, `pose_ablation.md`, `pose_significance*.md`, `pose_stack*.md`, `pose_distill*.md`.
+  Demo videos with skeletons: `runs/pose_demos/` (`scripts/render_pose_demos.sh` re-creates them).
 
 ## Protocol (PedestrianActionBenchmark, WACV 2021)
 
