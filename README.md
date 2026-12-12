@@ -264,7 +264,7 @@ What the numbers say:
 
 ## Pose stream (YOLOv8 keypoints)
 
-An optional sixth input group, `pose`, and models built on it. Team summary with results and open decisions:
+An optional sixth input group, `pose`, and models built on it. Results summary:
 [`docs/pose_summary.md`](docs/pose_summary.md). Nothing here changes the existing models: the
 `opt_*` runs reproduce bit-for-bit (same seed, same machine) with and without this code, and every pose option is
 off unless asked for.
@@ -327,9 +327,9 @@ Pose-specific models (3-seed ensembles; Δ vs `opt_transformer_motion-depth_ens`
 - Distillation compresses the ensemble into one model (~1.6 ms vs ~5 ms) at the same accuracy; the pose model's extra
   ranking information stays with the pose model, which costs YOLO at inference (~27 ms per pedestrian per frame).
 - Most of the best model's errors are standing pedestrians near the car, the natural target for future pose work.
-- Team summary and full tables: [`docs/pose_summary.md`](docs/pose_summary.md); `runs/fair_seeds*.md`,
-  `pose_*.md`, `error_analysis*.md`. Demo videos with skeletons: `runs/pose_demos/`
-  (`scripts/render_pose_demos.sh` re-creates them).
+- Summary and full tables: [`docs/pose_summary.md`](docs/pose_summary.md) and
+  [`docs/results/pose/`](docs/results/pose/). Demo videos with skeletons: `runs/pose_demos/` (Hugging Face
+  artifacts; `scripts/render_pose_demos.sh` re-creates them).
 
 ## Protocol (PedestrianActionBenchmark, WACV 2021)
 

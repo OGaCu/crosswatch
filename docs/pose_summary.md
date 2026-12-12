@@ -1,4 +1,4 @@
-# Pose stream: summary for the team
+# Pose stream: results summary
 
 Branch `feature/pose-estimation` · PIE test set, PAB protocol (3,816 samples from 636 pedestrians) · 12 Dec 2026
 
@@ -170,31 +170,31 @@ uv run scripts/bootstrap_compare.py --base "fair_motion-depth_s*" --runs "my_run
 To extract keypoints yourself (needs the clips; ~40 min on an M-series Mac): `uv run scripts/smoke_test_pose.py`
 first, then `uv run scripts/extract_pose.py`, or the whole pipeline with `bash scripts/run_pose_full.sh`.
 
-## To discuss
+## Reproducing the results
 
-1. **Merge `feature/pose-estimation` into `main`?** Purely additive and verified not to change existing results. It
-   adds the `ultralytics` dependency (AGPL-3.0, fine for coursework).
-2. **How to present pose in the report.** Lead with what it contributes (consistent training, ranking, behaviour
-   cues, feet as the key body part, interpretability), then the 10-seed table showing accuracy and F1 within noise
-   of motion + depth.
-3. **Which model is "final"?** One motion + depth model is the most consistent single network; the 10-seed
-   motion + depth + pose ensemble has the highest accuracy; the distilled student is the cheapest. Report single
-   models as seed means with spreads.
-4. **Share artifacts.** Upload the pose cache (13 MB), the new runs and the skeleton demo videos to
-   `g3a/crosswatch-artifacts` (needs a Hugging Face login with write access).
-5. **Future work.** Standing pedestrians near the car account for most errors; that is where pose cues such as
-   looking and stepping should matter most.
-6. **Cloud VM.** The GPU VM has no outbound internet (no external IP by policy, no Cloud NAT), so all runs were done
-   on a laptop. Cloud NAT would fix it but needs org approval. The VM is stopped.
+The numbers above come from the scripts below (laptop, Apple M-series; ~1.5 h for download and keypoint extraction,
+minutes per training configuration). They need the PIE clips and annotations (`bash setup.sh`,
+`bash scripts/download_clips.sh`) and the depth features (`python -m crosswatch.depth`).
+
+| Result | Command | Tables |
+|---|---|---|
+| Keypoints + first comparison | `bash scripts/run_pose_full.sh` | `docs/results/pose/pose_results.md` |
+| 10-seed comparison | `bash scripts/run_fair_seeds.sh` | `docs/results/pose/fair_seeds*.md` |
+| Body parts / feature subsets | `bash scripts/run_pose_ablation.sh` | `docs/results/pose/pose_ablation.md` |
+| Pose-only ST-GCN + stacking | `bash scripts/run_pose_stack.sh` | `docs/results/pose/pose_stack*.md` |
+| Distillation | `bash scripts/run_pose_distill.sh` | `docs/results/pose/pose_distill*.md` |
+| Error analysis | `python scripts/error_analysis.py --run opt_transformer_motion-depth_ens` | `docs/results/pose/error_analysis.md` |
+| Situation-aware stacking | `python scripts/stack.py --situation standing ...` | `docs/results/pose/pose_situation_significance*.md` |
+| Behaviour labels, gate test (exploratory) | code in commit `e664b0c` | `docs/results/pose/pose_aux*.md`, `gate_test*.md` |
+
+All runs use the PAB protocol splits (train set01/02/04, val set05/06, test set03); validation is used only for
+early stopping, thresholds and stacking weights.
 
 ## Where to find things
 
-- 10-seed comparison: `runs/fair_seeds.md`, `runs/fair_seeds_significance*.md`
-- Other result tables: `runs/pose_results.md`, `runs/pose_ablation.md`, `runs/pose_significance*.md`,
-  `runs/pose_stack*.md`, `runs/pose_distill*.md`, `runs/pose_situation_significance*.md`; exploratory runs:
-  `runs/pose_aux*.md`, `runs/gate_test*.md`
-- Error analysis: `runs/error_analysis.md`, `runs/error_analysis_aux.md`
-- Demo videos with skeletons: `runs/pose_demos/`; re-create with `scripts/render_pose_demos.sh`
+- Result tables (copied from `runs/`, which is not in git): `docs/results/pose/`
+- Demo videos with skeletons: shared through the team's Hugging Face artifacts (`runs/pose_demos/`); re-create with
+  `scripts/render_pose_demos.sh`
 - Pipelines: `scripts/run_pose_full.sh`, `run_pose_ablation.sh`, `run_pose_stack.sh`, `run_pose_distill.sh`,
   `run_fair_seeds.sh`
 - Commands and design: README section "Pose stream (YOLOv8 keypoints)"
