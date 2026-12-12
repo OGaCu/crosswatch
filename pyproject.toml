@@ -17,4 +17,5 @@ dependencies = [
     "tabulate>=0.10.0",
     "torch>=2.15.0",
     "torchvision>=0.29.2",
+    "ultralytics>=8.4.234",
 ]

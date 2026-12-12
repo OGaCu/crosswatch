@@ -7,6 +7,7 @@ For each pedestrian in a test sample: box (red = will cross, green = won't, by g
 model's latest P(cross within 1-2 s) colour-coded per model (legend top right), and in the last 3 s a
 countdown to the annotated crossing onset, which shows CROSSING once it is reached. A strip at the bottom plots every model's probability over time for the
 pedestrian with the most predictions in the window.
+--pose [yolov8m-pose] also draws each annotated pedestrian's YOLOv8 2D skeleton (head / torso / arms / feet).
 """
 import argparse
 import subprocess
@@ -33,6 +34,8 @@ def main():
     ap.add_argument("--seconds", type=int, default=45)
     ap.add_argument("--scale", type=float, default=0.5)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--pose", nargs="?", const="yolov8m-pose", default=None,
+                    help="draw YOLOv8 pose skeletons (optionally name the model, default yolov8m-pose)")
     a = ap.parse_args()
     set_id, vid_id = a.video.split("/")
     runs = a.runs.split(",")
@@ -70,7 +73,11 @@ def main():
     in_win = [p for p in peds if any(start <= f < end for f, _ in series.get((p, 0), []))]
     focus = max(in_win, key=lambda p: len(series[(p, 0)])) if in_win else None
 
-    out = Path(a.out or C.RUNS_DIR / f"demo_{set_id}_{vid_id}_{start}.mp4")
+    out = Path(a.out or C.RUNS_DIR / f"demo_{set_id}_{vid_id}_{start}{'_pose' if a.pose else ''}.mp4")
+    est = None
+    if a.pose:
+        from crosswatch.pose_overlay import PoseEstimator, draw_skeleton, legend
+        est = PoseEstimator(a.pose)
     cap = cv2.VideoCapture(str(C.clip_path(set_id, vid_id)))
     cap.set(cv2.CAP_PROP_POS_FRAMES, start)
     W, H = int(C.IMG_W * a.scale), int(C.IMG_H * a.scale)
@@ -83,6 +90,10 @@ def main():
         if not ok: break
         for pid, ri, p in preds.get(f, []):
             latest[(pid, ri)] = p
+        if est is not None:
+            for kp in est.estimate(img, boxes.get(f, [])).values():
+                draw_skeleton(img, kp, thickness=5)
+            legend(img, (30, 120), 1.2)
         for pid, b in boxes.get(f, []):
             x1, y1, x2, y2 = map(int, b)
             col = (0, 0, 255) if label[pid] else (0, 200, 0)

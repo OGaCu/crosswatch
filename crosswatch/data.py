@@ -6,6 +6,7 @@ Feature groups (choose with --inputs):
   scene  (16, 768)  DINOv2 embedding of the whole frame
   motion (16, 9)    normalised box, centre velocity, log height change, ego speed and its change
   depth  (16, 8)    physical metric-depth features (HF pie-pedestrian-depth), see crosswatch/depth.py
+  pose   (16, 70)   YOLOv8-pose keypoints of head, torso, arms, feet + velocities + intent features, see crosswatch/pose.py
 """
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from . import config as C
 from . import samples as S
 
 MOTION_DIM = 9
+NON_VISUAL = ("motion", "depth", "pose")   # computed features, not DINOv2 embeddings
 
 
 def motion_features(s):
@@ -66,7 +68,7 @@ class CrossingDataset(Dataset):
     def __init__(self, split, inputs=("ped", "ctx", "scene", "motion"), emb_model="dinov2_vits14", samples=None):
         self.s = samples if samples is not None else S.load(split)
         self.inputs = list(inputs)
-        vis = [g for g in self.inputs if g not in ("motion", "depth")]
+        vis = [g for g in self.inputs if g not in NON_VISUAL]
         self.feats = load_embeddings(self.s, emb_model, vis) if vis else {}
         if "motion" in self.inputs:
             self.feats["motion"] = motion_features(self.s)
@@ -74,6 +76,9 @@ class CrossingDataset(Dataset):
             from .depth import depth_features
             self.feats["depth"] = depth_features(split, self.s)
             assert len(self.feats["depth"]) == len(self.s["label"]), "depth cache is stale: rerun python -m crosswatch.depth"
+        if "pose" in self.inputs:
+            from .pose import pose_features
+            self.feats["pose"] = pose_features(self.s)
         self.y = self.s["label"].astype(np.float32)
         self.occ = self.s.get("occlusion", np.zeros(self.s["frames"].shape, np.int8))
 
@@ -93,7 +98,7 @@ def fit_pca(train, k):
     """PCA per visual group, fit on the training set only. Returns {group: (mean, components (D,k))}."""
     out = {}
     for g in train.inputs:
-        if g in ("motion", "depth") or train.feats[g].shape[-1] <= k:
+        if g in NON_VISUAL or train.feats[g].shape[-1] <= k:
             continue
         x = train.feats[g].reshape(-1, train.feats[g].shape[-1]).astype(np.float32)
         mu = x.mean(0)

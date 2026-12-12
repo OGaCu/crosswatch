@@ -1,0 +1,130 @@
+"""2D body-keypoint features for the `pose` input group (16 frames per sample).
+
+Keypoints come from YOLOv8-pose run on each *annotated* pedestrian box (scripts/extract_pose.py), cached in
+data/cache/pose_<model>/<set>_<vid>.npz: keys "<frame>_<pid>" -> 17 COCO joints (x, y, conf), x/y normalised to
+the PIE box (0..1 inside it). PAB's released OpenPose keypoints can be used instead for comparison
+(CW_POSE_SRC=openpose; ~45% of frames have no detection).
+
+Source: CW_POSE_SRC = yolov8m-pose (default) | yolov8n-pose | ... | openpose
+
+Per frame the `pose` vector (POSE_DIM = 70) is built from the joints that carry crossing intent:
+  head    nose                      (where the pedestrian is looking)
+  torso   shoulders, hips           (body orientation and lean)
+  arms    elbows, wrists            (arm swing, gestures, phone)
+  feet    knees, ankles             (stepping, stride, starting to walk)
+Raw (13 joints):     x, y (26) · present flag (13) · velocity dx, dy per second (26)
+Engineered (5):      shoulder width / torso length   (~0 side-on = walking along/across the view, ~0.6 facing camera)
+                     torso lean, x-offset of shoulders over hips per torso length (leaning into a step)
+                     head yaw, nose x vs shoulder centre per shoulder width (looking left/right, i.e. at traffic)
+                     stride, ankle separation per leg length (feet apart = walking)
+                     wrist-raise, highest wrist above shoulders per torso length (hand gesture / waving)
+Missing / low-confidence joints are 0 with present = 0; engineered terms are 0 when their joints are missing.
+"""
+import os
+
+import numpy as np
+
+from . import config as C
+
+DEFAULT_SRC = "yolov8m-pose"
+MIN_CONF = 0.3                     # joints below this confidence count as missing
+# COCO-17 indices
+NOSE, L_SH, R_SH, L_EL, R_EL, L_WR, R_WR, L_HIP, R_HIP, L_KN, R_KN, L_AN, R_AN = 0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+JOINTS = [NOSE, L_SH, R_SH, L_EL, R_EL, L_WR, R_WR, L_HIP, R_HIP, L_KN, R_KN, L_AN, R_AN]
+PARTS = {"head": [NOSE], "torso": [L_SH, R_SH, L_HIP, R_HIP], "arms": [L_EL, R_EL, L_WR, R_WR],
+         "feet": [L_KN, R_KN, L_AN, R_AN]}
+N_ENG = 5
+POSE_DIM = len(JOINTS) * 5 + N_ENG
+# OpenPose-18 (PAB) -> COCO-17 index, for the joints we use
+OP2COCO = {0: NOSE, 2: R_SH, 3: R_EL, 4: R_WR, 5: L_SH, 6: L_EL, 7: L_WR, 8: R_HIP, 9: R_KN, 10: R_AN,
+           11: L_HIP, 12: L_KN, 13: L_AN}
+
+
+def cache_dir(src):
+    return C.CACHE_DIR / f"pose_{src}"
+
+
+def load_yolo(s, src, min_conf=MIN_CONF):
+    """(N,16,17,3) keypoints aligned with samples `s`, conf set to 0 where below min_conf / not found."""
+    root = cache_dir(src)
+    N, T = s["frames"].shape
+    kp = np.zeros((N, T, 17, 3), np.float32)
+    missing = set()
+    for key in sorted(set(zip(map(str, s["set_id"]), map(str, s["vid_id"])))):
+        f = root / f"{key[0]}_{key[1]}.npz"
+        if not f.exists():
+            missing.add(f.name); continue
+        z = np.load(f)
+        pos = {k: i for i, k in enumerate(z["key"])}
+        for i in np.where((s["set_id"] == key[0]) & (s["vid_id"] == key[1]))[0]:
+            rows = [pos.get(f"{int(fr)}_{s['pid'][i]}", -1) for fr in s["frames"][i]]
+            ok = np.array(rows) >= 0
+            kp[i, ok] = z["kp"][np.array(rows)[ok]]
+    if missing:
+        raise FileNotFoundError(f"missing pose files in {root}: {sorted(missing)[:5]} ... "
+                                f"run scripts/extract_pose.py --model {src}")
+    kp[..., 2] *= kp[..., 2] >= min_conf
+    return kp
+
+
+def load_openpose(s):
+    from .pcpa_data import load_poses, pose_array
+    p = pose_array(s, load_poses(sorted(set(map(str, s["set_id"])))))    # (N,16,36), [0,1] in the crop
+    N, T, _ = p.shape
+    op = p.reshape(N, T, 18, 2)
+    kp = np.zeros((N, T, 17, 3), np.float32)
+    for o, c in OP2COCO.items():
+        kp[:, :, c, :2] = op[:, :, o]
+        kp[:, :, c, 2] = (op[:, :, o] != 0).any(-1)
+    return kp
+
+
+def load_keypoints(s, src=None):
+    src = src or os.environ.get("CW_POSE_SRC", DEFAULT_SRC)
+    return load_openpose(s) if src == "openpose" else load_yolo(s, src)
+
+
+def _mid(kp, a, b):
+    ok = (kp[..., a, 2] > 0) & (kp[..., b, 2] > 0)
+    return (kp[..., a, :2] + kp[..., b, :2]) / 2, ok
+
+
+def engineered(kp):
+    """(N,T,N_ENG) intent features from shoulders / hips / nose / ankles / wrists, 0 where joints are missing."""
+    sh, sh_ok = _mid(kp, L_SH, R_SH)
+    hip, hip_ok = _mid(kp, L_HIP, R_HIP)
+    an_ok = (kp[..., L_AN, 2] > 0) & (kp[..., R_AN, 2] > 0)
+    torso = np.linalg.norm(sh - hip, axis=-1)
+    t_ok = sh_ok & hip_ok & (torso > 1e-3)
+    torso = np.where(t_ok, torso, 1.0)
+    sh_w = np.abs(kp[..., L_SH, 0] - kp[..., R_SH, 0])
+    width = np.where(t_ok, sh_w / torso, 0)
+    lean = np.where(t_ok, (sh[..., 0] - hip[..., 0]) / torso, 0)
+    nose_ok = sh_ok & (kp[..., NOSE, 2] > 0) & (sh_w > 1e-3)
+    yaw = np.where(nose_ok, (kp[..., NOSE, 0] - sh[..., 0]) / np.maximum(sh_w, 1e-3), 0)
+    leg = np.where(hip_ok & an_ok, np.abs(hip[..., 1] - (kp[..., L_AN, 1] + kp[..., R_AN, 1]) / 2), 1.0)
+    stride = np.where(hip_ok & an_ok & (leg > 1e-3),
+                      np.linalg.norm(kp[..., L_AN, :2] - kp[..., R_AN, :2], axis=-1) / np.maximum(leg, 1e-3), 0)
+    wr_y = np.where(kp[..., [L_WR, R_WR], 2] > 0, kp[..., [L_WR, R_WR], 1], np.inf).min(-1)
+    raise_ = np.where(t_ok & np.isfinite(wr_y), (sh[..., 1] - np.where(np.isfinite(wr_y), wr_y, 0)) / torso, 0)
+    out = np.stack([width, lean, np.clip(yaw, -2, 2), np.clip(stride, 0, 2), np.clip(raise_, -2, 2)], -1)
+    return out.astype(np.float32)
+
+
+def pose_features(s, src=None, verbose=True):
+    kp = load_keypoints(s, src)
+    N, T = kp.shape[:2]
+    sel = kp[:, :, JOINTS]                                              # (N,T,13,3)
+    present = sel[..., 2] > 0
+    xy = np.clip(sel[..., :2], -0.5, 1.5) * present[..., None]
+    both = present[:, 1:] & present[:, :-1]
+    vel = np.zeros_like(xy)
+    vel[:, 1:] = np.clip((xy[:, 1:] - xy[:, :-1]) * C.FPS, -10, 10) * both[..., None]
+    feats = np.concatenate([xy.reshape(N, T, -1), present.astype(np.float32), vel.reshape(N, T, -1) / 5,
+                            engineered(kp)], -1).astype(np.float32)
+    assert feats.shape[-1] == POSE_DIM and np.isfinite(feats).all()
+    if verbose:
+        parts = " ".join(f"{p} {(kp[:, :, j, 2] > 0).mean():.0%}" for p, j in PARTS.items())
+        print(f"pose[{src or os.environ.get('CW_POSE_SRC', DEFAULT_SRC)}]: "
+              f"{present.any(-1).mean():.1%} of frames with a pose; joints present: {parts}")
+    return feats

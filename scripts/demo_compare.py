@@ -5,6 +5,8 @@
 
 Top-left (ground truth): red box = will cross, blue = won't; countdown to the crossing onset.
 Add --undistort for the fisheye-corrected 960x540 view (crosswatch/undistort.py; crops the far left/right edges).
+Add --pose [yolov8m-pose] to draw the YOLOv8 2D skeleton of every annotated pedestrian on all panels
+(head magenta, torso green, arms blue, feet orange), estimated live on each frame.
 Model panels: box green = the model's latest prediction is right, red = wrong (threshold 0.5). Each header shows the running count of correct predictions in this clip
 segment, and the model's whole-test-set accuracy / AUC from metrics.json. Gray box = no prediction yet.
 """
@@ -38,6 +40,8 @@ def main():
     ap.add_argument("--out", default=None)
     ap.add_argument("--undistort", action="store_true",
                     help="show the fisheye-corrected 960x540 pinhole view (crops the far left/right edges)")
+    ap.add_argument("--pose", nargs="?", const="yolov8m-pose", default=None,
+                    help="draw YOLOv8 pose skeletons (optionally name the model, default yolov8m-pose)")
     a = ap.parse_args()
     runs = a.runs.split(",")
     labels = a.labels.split(",") if a.labels else runs
@@ -70,7 +74,7 @@ def main():
         m = json.loads((C.RUNS_DIR / r / "metrics.json").read_text())["overall"]
         summary.append(f"green = right, red = wrong   |   full test set: acc {m['acc']:.2f}  AUC {m['auc']:.2f}")
 
-    out = Path(a.out or C.RUNS_DIR / f"demo_compare_{set_id}_{vid_id}_{start}.mp4")
+    out = Path(a.out or C.RUNS_DIR / f"demo_compare_{set_id}_{vid_id}_{start}{'_pose' if a.pose else ''}.mp4")
     raw = out.with_suffix(".raw.mp4")
     pw, ph = 768, 432                                          # panel size (16:9)
     hdr = 70
@@ -79,6 +83,10 @@ def main():
     if a.undistort:
         from crosswatch.undistort import Undistorter
         und = Undistorter()
+    est = None
+    if a.pose:
+        from crosswatch.pose_overlay import PoseEstimator, draw_skeleton, legend
+        est = PoseEstimator(a.pose)
     cap = cv2.VideoCapture(str(C.clip_path(set_id, vid_id)))
     cap.set(cv2.CAP_PROP_POS_FRAMES, start)
     latest = {}                                                # (ri, pid) -> prob
@@ -88,9 +96,16 @@ def main():
         if not ok:
             break
         fb = boxes.get(f, [])
+        kps = est.estimate(img, fb) if est is not None else {}  # on the raw frame, where YOLO and the boxes live
         if und is not None:
             img = und.frame(img)
             fb = [(pid, ub) for pid, ub in ((pid, und.box(b)) for pid, b in fb) if ub is not None]
+        for pid, kp in kps.items():
+            if und is not None:
+                kp = np.concatenate([und.points(kp[:, :2]), kp[:, 2:]], 1)
+            draw_skeleton(img, kp, thickness=max(2, img.shape[1] // 400))
+        if est is not None:
+            legend(img, (img.shape[1] - int(img.shape[1] * 0.3), int(img.shape[0] * 0.07)), img.shape[1] / 1300)
         for ri, pid, p in preds.get(f, []):
             latest[(ri, pid)] = p
             score[ri][0] += int((p > 0.5) == bool(label[pid])); score[ri][1] += 1
