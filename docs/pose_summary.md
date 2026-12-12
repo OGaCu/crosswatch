@@ -37,10 +37,8 @@ Everything plugs into the existing pipeline: the same sample index, splits, `tra
 | Keypoints | `scripts/extract_pose.py`, `crosswatch/pose_overlay.py` | YOLOv8m-pose on a crop around each annotated PIE box; keeps the detection overlapping that box, so it is always the labelled pedestrian. Cache: 13 MB. |
 | `pose` input group | `crosswatch/pose.py` | 13 joints (nose, shoulders, elbows, wrists, hips, knees, ankles) with position, present flag and velocity, plus 5 intent cues: body orientation, lean, head turn, stride, raised hand. 70 dims per frame. Subsets via `CW_POSE_FEATS`. |
 | Pose-only ST-GCN | `crosswatch/pose_models.py` | Graph network over the skeleton sequence with mirror-flip augmentation; `--model stgcn`. |
-| Behaviour labels | `crosswatch/behavior.py`, `--model stgcn_aux` | PIE per-frame walking / looking labels as auxiliary training targets for the pose model. Opt-in (`CW_AUX_BEHAVIOR=1`), train split only, never a model input. |
 | Stacking | `scripts/stack.py` | Combines saved predictions of existing runs, weights fit on validation only; `--situation standing` adds a "pedestrian is standing" indicator. Never retrains or edits the input runs. |
 | Distillation | `scripts/teacher_soft_labels.py`, `train.py --teacher --kd-alpha` | Opt-in soft targets from a teacher replayed from its checkpoints (verified against its saved predictions). |
-| Late-fusion gate options | `train.py --gate-init --gate-lr-mult` | Opt-in starting value and learning rate for the gate on the non-motion branch; defaults are the original recipe. |
 | Demo overlays | `scripts/demo.py`, `scripts/demo_compare.py` (`--pose`) | All 9 shared demo videos re-rendered with skeletons (head magenta, torso green, arms blue, feet orange) in `runs/pose_demos/`. |
 | Tests and analysis | `scripts/smoke_test_pose.py`, `tests/test_pose_features.py`, `scripts/bootstrap_compare.py`, `scripts/error_analysis.py` | 3-clip smoke test, unit checks, pedestrian-level paired bootstrap (single runs or seed-averaged groups), error breakdown by situation. |
 
@@ -102,7 +100,9 @@ here, so the AP gain is best described as consistent and suggestive.
 
 PIE annotates every pedestrian in every frame as walking or standing (`action`, 39% walking in training windows) and
 looking at traffic or not (`look`, 22% looking). A pose-only ST-GCN was trained to predict these per frame alongside
-the crossing label. The labels are loaded for the training split only and are never a model input.
+the crossing label. The labels are loaded for the training split only and are never a model input. This was an
+exploratory run: its code is not kept on the branch, to leave the shared training code unchanged, and is available
+in commit `e664b0c` (`crosswatch/behavior.py`, `--model stgcn_aux`, `scripts/run_pose_aux.sh`).
 
 | Pose-only model | Walking (val AUC) | Looking (val AUC) | Crossing (test AUC) | Crossing (test AP) |
 |---|---|---|---|---|
@@ -137,7 +137,9 @@ as the group where the model has the most room to improve.
 - **Late-fusion gate.** The `--opt` recipe starts the gate on the non-motion branch at 0, and it stays near ±0.07.
   Opening it (start at 1, or a 30× faster gate) gives comparable results with pose (0.884–0.886 accuracy, 0.804 F1)
   and lower results for motion + depth alone (accuracy −0.012, p < 0.01). This supports the original recipe's
-  choice, and with the gate open, pose keeps the extra branch consistent across seeds.
+  choice, and with the gate open, pose keeps the extra branch consistent across seeds. Exploratory: the gate options
+  are not kept on the branch, and are available in commit `e664b0c` (`--gate-init`, `--gate-lr-mult`,
+  `scripts/run_gate_test.sh`).
 - **RTMPose vs YOLOv8.** On the same clip and boxes, RTMPose finds 7–10 points more confident joints on pedestrians
   under 120 px (e.g. 70% vs 61% at 50–80 px); at 200 px and up, YOLOv8 finds 93% and RTMPose 99%. Since the best model's errors sit
   mostly on large, nearby pedestrians, YOLOv8 coverage is already high where it matters most. Re-extracting with
@@ -189,10 +191,10 @@ first, then `uv run scripts/extract_pose.py`, or the whole pipeline with `bash s
 
 - 10-seed comparison: `runs/fair_seeds.md`, `runs/fair_seeds_significance*.md`
 - Other result tables: `runs/pose_results.md`, `runs/pose_ablation.md`, `runs/pose_significance*.md`,
-  `runs/pose_stack*.md`, `runs/pose_distill*.md`, `runs/pose_aux*.md`, `runs/pose_situation_significance*.md`,
-  `runs/gate_test*.md`
+  `runs/pose_stack*.md`, `runs/pose_distill*.md`, `runs/pose_situation_significance*.md`; exploratory runs:
+  `runs/pose_aux*.md`, `runs/gate_test*.md`
 - Error analysis: `runs/error_analysis.md`, `runs/error_analysis_aux.md`
 - Demo videos with skeletons: `runs/pose_demos/`; re-create with `scripts/render_pose_demos.sh`
 - Pipelines: `scripts/run_pose_full.sh`, `run_pose_ablation.sh`, `run_pose_stack.sh`, `run_pose_distill.sh`,
-  `run_pose_aux.sh`, `run_gate_test.sh`, `run_fair_seeds.sh`
+  `run_fair_seeds.sh`
 - Commands and design: README section "Pose stream (YOLOv8 keypoints)"

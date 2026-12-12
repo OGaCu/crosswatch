@@ -8,7 +8,6 @@ Feature groups (choose with --inputs):
   depth  (16, 8)    physical metric-depth features (HF pie-pedestrian-depth), see crosswatch/depth.py
   pose   (16, 70)   YOLOv8-pose keypoints of head, torso, arms, feet + velocities + intent features, see crosswatch/pose.py
 """
-import os
 from pathlib import Path
 
 import numpy as np
@@ -82,10 +81,6 @@ class CrossingDataset(Dataset):
             self.feats["pose"] = pose_features(self.s)
         self.y = self.s["label"].astype(np.float32)
         self.occ = self.s.get("occlusion", np.zeros(self.s["frames"].shape, np.int8))
-        self.beh = None                     # PIE behaviour labels: auxiliary TRAINING targets, train split only
-        if os.environ.get("CW_AUX_BEHAVIOR") == "1" and split == "train" and samples is None:
-            from .behavior import load as load_behavior
-            self.beh = load_behavior(split)
 
     def dims(self):
         return {g: self.feats[g].shape[-1] for g in self.inputs}
@@ -96,8 +91,6 @@ class CrossingDataset(Dataset):
     def __getitem__(self, i):
         x = {g: torch.from_numpy(self.feats[g][i].astype(np.float32)) for g in self.inputs}
         x["occlusion"] = torch.from_numpy(self.occ[i].astype(np.int64))
-        if self.beh is not None:
-            x["behavior"] = torch.from_numpy(self.beh[i].astype(np.float32))
         return x, torch.tensor(self.y[i])
 
 

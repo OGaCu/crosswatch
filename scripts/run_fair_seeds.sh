@@ -7,7 +7,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export CW_POSE_SRC=${POSE_MODEL:-yolov8m-pose}
-unset CW_POSE_FEATS CW_AUX_BEHAVIOR
+unset CW_POSE_FEATS
 LOG=runs/logs; mkdir -p "$LOG"; PL=$LOG/fair_seeds.log
 say() { echo "$(date '+%F %T') $*" | tee -a "$PL"; }
 SEEDS=0,1,2,3,4,5,6,7,8,9
