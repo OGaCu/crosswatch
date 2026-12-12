@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import average_precision_score, roc_auc_score
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from crosswatch import config as C  # noqa: E402
@@ -33,7 +33,8 @@ def load(run):
 def metrics(y, p, thr):
     yh = p >= thr
     tp, fp, fn = (yh & y).sum(), (yh & ~y).sum(), (~yh & y).sum()
-    return {"acc": (yh == y).mean(), "f1": 2 * tp / max(2 * tp + fp + fn, 1), "auc": roc_auc_score(y, p)}
+    return {"acc": (yh == y).mean(), "f1": 2 * tp / max(2 * tp + fp + fn, 1), "auc": roc_auc_score(y, p),
+            "ap": average_precision_score(y, p)}
 
 
 def main():
@@ -59,16 +60,16 @@ def main():
     lines = [f"# Paired bootstrap vs `{a.base}`", "",
              f"{len(y)} test samples from {len(uniq)} pedestrians, {a.n} pedestrian-level resamples. "
              "diff = run - base; p two-sided, uncorrected.", "",
-             "| run | acc | Δacc [95% CI] | p | f1 | Δf1 [95% CI] | p | auc | Δauc [95% CI] | p |",
-             "|---|---|---|---|---|---|---|---|---|---|",
-             f"| {a.base} (base) | {m0['acc']:.3f} | | | {m0['f1']:.3f} | | | {m0['auc']:.3f} | | |"]
+             "| run | acc | Δacc [95% CI] | p | f1 | Δf1 [95% CI] | p | auc | Δauc [95% CI] | p | ap | Δap [95% CI] | p |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+             f"| {a.base} (base) | {m0['acc']:.3f} | | | {m0['f1']:.3f} | | | {m0['auc']:.3f} | | | {m0['ap']:.3f} | | |"]
     for run in a.runs.split(","):
         df, tr = load(run)
         assert (df[KEY].to_numpy() == base[KEY].to_numpy()).all(), f"{run}: different test samples"
         pr = df.prob.to_numpy()
         m1 = metrics(y, pr, tr)
         row = [run]
-        for k in ("acc", "f1", "auc"):
+        for k in ("acc", "f1", "auc", "ap"):
             d = np.array([metrics(y[b], pr[b], tr)[k] - mbb[k] for b, mbb in zip(boots, mb)])
             lo, hi = np.percentile(d, [2.5, 97.5])
             p = min(1.0, 2 * min((d <= 0).mean(), (d >= 0).mean()))

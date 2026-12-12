@@ -78,6 +78,9 @@ class TransformerClassifier(nn.Module):
 
 MODELS = {"gru": GRUClassifier, "transformer": TransformerClassifier}
 
+from .pose_models import STGCNClassifier  # noqa: E402  (pose-only ST-GCN, crosswatch/pose_models.py)
+MODELS["stgcn"] = STGCNClassifier
+
 
 class LateFusion(nn.Module):
     """logit = base(motion) + gate * aux(all inputs), gate initialised to 0.
