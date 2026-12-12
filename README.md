@@ -264,7 +264,8 @@ What the numbers say:
 
 ## Pose stream (YOLOv8 keypoints)
 
-An optional sixth input group, `pose`, and models built on it. Nothing here changes the existing models: the
+An optional sixth input group, `pose`, and models built on it. Team summary with results and open decisions:
+[`docs/pose_summary.md`](docs/pose_summary.md). Nothing here changes the existing models: the
 `opt_*` runs reproduce bit-for-bit (same seed, same machine) with and without this code, and every pose option is
 off unless asked for.
 
@@ -290,29 +291,47 @@ uv run scripts/demo_compare.py --pose --video set03/video_0010 --start 12040 --s
 - **Models**: `pose` as a fusion input (late fusion, like `depth`); a pose-only ST-GCN (`crosswatch/pose_models.py`,
   `--model stgcn`); stacking on saved predictions (`scripts/stack.py`, fit on val only); knowledge distillation into a
   pose-free student (`scripts/teacher_soft_labels.py`, `train.py --teacher ... --kd-alpha ...`).
+- **Behaviour labels** (`crosswatch/behavior.py`, `--model stgcn_aux`, `CW_AUX_BEHAVIOR=1`): PIE per-frame walking /
+  looking labels as auxiliary training targets for the pose model; train split only, never a model input.
 - **Pipelines**: `scripts/run_pose_full.sh` (download + extract + main comparison), `run_pose_ablation.sh`,
-  `run_pose_stack.sh`, `run_pose_distill.sh`. Significance: pedestrian-level paired bootstrap
-  (`scripts/bootstrap_compare.py`, 636 test pedestrians, 2000 resamples).
+  `run_pose_stack.sh`, `run_pose_distill.sh`, `run_pose_aux.sh`, `run_gate_test.sh`, `run_fair_seeds.sh`.
+  Significance: pedestrian-level paired bootstrap (`scripts/bootstrap_compare.py`, 636 test pedestrians, 2000
+  resamples; `name_s*` averages over seeds, each at its own threshold). Error breakdown: `scripts/error_analysis.py`.
 
-Results (test set; ensembles of 3 seeds unless noted; Δ vs `opt_transformer_motion-depth_ens`, p = bootstrap):
+Main comparison (test set, 10 seeds per configuration, same machine and code; seed mean with spread, and the 10-seed
+ensemble):
+
+| inputs | acc ↑ (spread) | F1 ↑ | auc ↑ | ensemble acc / F1 / auc ↑ |
+|---|---|---|---|---|
+| motion | 0.873 (± 0.014) | 0.790 | 0.930 | 0.881 / 0.803 / 0.932 |
+| motion + pose | 0.875 (± 0.008) | 0.791 | 0.932 | 0.878 / 0.793 / 0.934 |
+| motion + depth | 0.880 (± 0.005) | 0.797 | 0.931 | 0.882 / 0.801 / 0.933 |
+| motion + depth + pose | 0.876 (± 0.013) | 0.792 | 0.930 | **0.885** / 0.802 / 0.934 |
+
+Pose-specific models (3-seed ensembles; Δ vs `opt_transformer_motion-depth_ens`):
 
 | model | acc ↑ | F1 ↑ | auc ↑ | AP ↑ | note |
 |---|---|---|---|---|---|
-| opt TF motion+depth (previous best) | 0.884 | 0.804 | 0.934 | 0.834 | |
-| + `pose` input, all 70 dims | 0.888 | 0.805 | 0.936 | 0.838 | no metric significant |
-| + `pose` input, feet only | 0.885 | 0.805 | 0.936 | 0.841 | most consistent part; AUC p = 0.05 uncorrected |
-| pose-only ST-GCN | 0.547 | 0.484 | 0.660 | 0.424 | pose alone is a weak cue |
-| stack: previous best + ST-GCN | 0.886 | 0.806 | 0.935 | **0.852** | AP +0.018 (p 0.11); +0.018 vs a pose-free stack (p 0.01) |
-| distilled student, motion+depth only, single model | 0.885 | 0.804 | 0.933 | 0.833 | = ensemble quality at 1/3 the cost, no YOLO |
+| opt TF motion+depth (best model) | 0.884 | 0.804 | 0.934 | 0.834 | reference |
+| + `pose` input, feet only | 0.885 | 0.805 | 0.936 | 0.841 | most informative body part |
+| pose-only ST-GCN | 0.547 | 0.484 | 0.660 | 0.424 | pose as a standalone cue |
+| pose-only ST-GCN + behaviour labels | 0.396 | 0.464 | 0.668 | 0.450 | recognises looking (val AUC 0.79), walking (0.78) |
+| stack: best model + ST-GCN | 0.886 | 0.806 | 0.935 | **0.852** | AP +0.018; +0.018 vs a pose-free stack (p 0.01) |
+| distilled student, motion+depth only, single model | 0.885 | 0.804 | 0.933 | 0.833 | ensemble accuracy at 1/3 the cost, no YOLO |
 
-- Pose adds no significant accuracy / F1 on top of motion + depth: the box trajectory and ego speed already carry most
-  of the 1–2 s crossing intent. Feet (knees, ankles, stride) are the most informative body part.
-- A separate pose model adds complementary *ranking* information (AP +0.02–0.03, borderline significant); it is not
-  recoverable by a pose-free student, so keeping it costs YOLO at inference (~27 ms per pedestrian per frame on MPS).
-- Distillation compresses the 3-seed ensemble into one model (~1.6 ms vs ~5 ms) at the same accuracy; the pose-free
-  teacher gives the same student, so that gain is from distillation, not pose.
-- Full tables: `runs/pose_results.md`, `pose_ablation.md`, `pose_significance*.md`, `pose_stack*.md`, `pose_distill*.md`.
-  Demo videos with skeletons: `runs/pose_demos/` (`scripts/render_pose_demos.sh` re-creates them).
+- Pose gives more consistent training (half the seed spread of motion only), better ranking (AUC +0.002 with
+  motion, p = 0.03; AP +0.018 when stacked) and recognisable behaviour cues; feet (knees, ankles, stride) are the most
+  informative body part. Accuracy and F1 stay within noise of motion + depth, which already carries most of the
+  1–2 s crossing intent; with depth present, single models with pose vary more across seeds (± 0.013 vs ± 0.005),
+  and the 10-seed ensemble with pose has the highest accuracy (0.885).
+- Depth gives single models +0.007 accuracy and F1 over motion only (p < 0.05) and the narrowest seed spread; the
+  late-fusion gate test supports the recipe's gate starting at 0.
+- Distillation compresses the ensemble into one model (~1.6 ms vs ~5 ms) at the same accuracy; the pose model's extra
+  ranking information stays with the pose model, which costs YOLO at inference (~27 ms per pedestrian per frame).
+- Most of the best model's errors are standing pedestrians near the car, the natural target for future pose work.
+- Team summary and full tables: [`docs/pose_summary.md`](docs/pose_summary.md); `runs/fair_seeds*.md`,
+  `pose_*.md`, `gate_test*.md`, `error_analysis*.md`. Demo videos with skeletons: `runs/pose_demos/`
+  (`scripts/render_pose_demos.sh` re-creates them).
 
 ## Protocol (PedestrianActionBenchmark, WACV 2021)
 

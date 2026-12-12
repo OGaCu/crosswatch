@@ -78,8 +78,9 @@ class TransformerClassifier(nn.Module):
 
 MODELS = {"gru": GRUClassifier, "transformer": TransformerClassifier}
 
-from .pose_models import STGCNClassifier  # noqa: E402  (pose-only ST-GCN, crosswatch/pose_models.py)
+from .pose_models import STGCNAuxClassifier, STGCNClassifier  # noqa: E402  (pose-only, crosswatch/pose_models.py)
 MODELS["stgcn"] = STGCNClassifier
+MODELS["stgcn_aux"] = STGCNAuxClassifier
 
 
 class LateFusion(nn.Module):
@@ -89,14 +90,14 @@ class LateFusion(nn.Module):
     they lower the loss (weight decay pulls the gate back to 0). With motion-only inputs this is just `base`.
     """
 
-    def __init__(self, dims, temporal="gru", **kw):
+    def __init__(self, dims, temporal="gru", gate_init=0.0, **kw):
         super().__init__()
         base_dims = {g: d for g, d in dims.items() if g in KEEP_GROUPS}
         if not base_dims:
             raise ValueError("late fusion needs 'motion' in --inputs")
         self.base = MODELS[temporal](base_dims, **{**kw, "group_drop": 0.0, "feat_noise": 0.0})
         self.aux = MODELS[temporal](dims, **kw) if len(base_dims) < len(dims) else None
-        self.gate = nn.Parameter(torch.zeros(1))
+        self.gate = nn.Parameter(torch.full((1,), float(gate_init)))   # 0 = original recipe
 
     def forward(self, x):
         out = self.base(x)

@@ -91,10 +91,16 @@ def run(a, seed, data):
     dev = get_device(a.device)
     tr, va, te = data
     model = build_model(a.model, tr.dims(), fusion=a.fusion, d_model=a.d_model, dropout=a.dropout, layers=a.layers,
-                        group_drop=a.group_drop, feat_noise=a.feat_noise).to(dev)
+                        group_drop=a.group_drop, feat_noise=a.feat_noise,
+                        **({"gate_init": a.gate_init} if a.fusion == "late" else {})).to(dev)
     ema = AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(a.ema)) if a.ema > 0 else None
     evalm = lambda: ema.module if ema is not None else model  # noqa: E731
-    opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=a.wd)
+    if a.gate_lr_mult != 1 and getattr(model, "gate", None) is not None:      # late-fusion gate learns faster
+        rest = [p for n, p in model.named_parameters() if n != "gate"]
+        opt = torch.optim.AdamW([{"params": rest}, {"params": [model.gate], "lr": a.lr * a.gate_lr_mult}],
+                                lr=a.lr, weight_decay=a.wd)
+    else:
+        opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=a.wd)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=a.epochs)
     pos = tr.y.mean()
     pw = torch.tensor((1 - pos) / pos, device=dev)                   # class balance
@@ -112,6 +118,8 @@ def run(a, seed, data):
             x, y = to_dev(x, dev), y.to(dev)
             yt = y * (1 - a.label_smooth) + 0.5 * a.label_smooth
             loss = loss_fn(model(x), yt)
+            if "behavior" in x and hasattr(model, "aux_loss"):      # auxiliary behaviour targets (train only)
+                loss = loss + model.aux_loss(x)
             opt.zero_grad(); loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step(); tot += loss.item() * len(y)
@@ -186,6 +194,10 @@ def main():
     ap.add_argument("--label-smooth", dest="label_smooth", type=float, default=0.0)
     ap.add_argument("--ema", type=float, default=0.0, help="EMA decay of weights for eval (0 = off)")
     ap.add_argument("--fusion", choices=["early", "late"], default="early")
+    ap.add_argument("--gate-init", dest="gate_init", type=float, default=0.0,
+                    help="late fusion: initial gate on the non-motion model (0 = original recipe)")
+    ap.add_argument("--gate-lr-mult", dest="gate_lr_mult", type=float, default=1.0,
+                    help="late fusion: learning-rate multiplier for the gate only (1 = original recipe)")
     ap.add_argument("--select", choices=["auc", "loss", "auc_ma3"], default="auc",
                     help="validation criterion for checkpoint choice and early stopping")
     ap.add_argument("--tune-thr", dest="tune_thr", action="store_true", help="threshold = max (F1 + bacc) / 2 on val")
