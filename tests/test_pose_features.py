@@ -65,12 +65,31 @@ def main():
         P.feature_columns("legs"); raise AssertionError("bad token accepted")
     except ValueError:
         pass
+    # temporal clean-up (CW_POSE_SMOOTH)
+    rng = np.random.default_rng(0)
+    clean = np.stack([skeleton(stride=0.02 * t) for t in range(16)])[None]
+    noisy = clean.copy(); noisy[..., :2] += rng.normal(0, 0.02, noisy[..., :2].shape)
+    sm = P.temporal_cleanup(noisy, "sg")
+    assert np.abs(sm[..., 2:-2, :, :2] - clean[..., 2:-2, :, :2]).mean() < \
+        np.abs(noisy[..., 2:-2, :, :2] - clean[..., 2:-2, :, :2]).mean()                      # less noise
+    sw = clean.copy(); sw[0, 7, [P.L_AN, P.R_AN]] = sw[0, 7, [P.R_AN, P.L_AN]]               # ankles swapped
+    assert np.allclose(P.temporal_cleanup(sw, "swap"), clean)
+    gap = clean.copy(); gap[0, 7:9, P.NOSE, 2] = 0
+    filled = P.temporal_cleanup(gap, "fill")
+    assert (filled[0, 7:9, P.NOSE, 2] > 0).all() and np.allclose(filled[0, 7:9, P.NOSE, :2], clean[0, 7:9, P.NOSE, :2])
+    long_gap = clean.copy(); long_gap[0, 4:7, P.NOSE, 2] = 0                                    # 3 frames: kept missing
+    assert (P.temporal_cleanup(long_gap, "fill")[0, 4:7, P.NOSE, 2] == 0).all()
+    assert np.array_equal(P.temporal_cleanup(clean, "swap+fill+sg")[..., 2], clean[..., 2])
+    try:
+        P.temporal_cleanup(clean, "blur"); raise AssertionError("bad step accepted")
+    except ValueError:
+        pass
     print("test_pose_features: all checks passed")
 
 
 def pose_from_kp(kp):
     orig = P.load_keypoints
-    P.load_keypoints = lambda s, src=None: kp
+    P.load_keypoints = lambda s, src=None, smooth=None: kp
     try:
         return P.pose_features({"frames": np.zeros(kp.shape[:2])}, src="unit", verbose=False)
     finally:

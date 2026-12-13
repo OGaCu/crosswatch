@@ -6,6 +6,11 @@ the PIE box (0..1 inside it). PAB's released OpenPose keypoints can be used inst
 (CW_POSE_SRC=openpose; ~45% of frames have no detection).
 
 Source: CW_POSE_SRC = yolov8m-pose (default) | yolov8n-pose | ... | openpose
+Temporal clean-up (opt-in, within the 16 observed frames only): CW_POSE_SMOOTH = '+'-joined steps, default none
+  swap   fix left/right swaps (swap a pair when that brings both joints closer to the previous frame)
+  fill   linearly fill joint gaps of <= 2 frames between detections
+  sg     Savitzky-Golay smoothing (window 5, order 2) of x, y over each run of detected frames
+YOLOv8-pose runs per frame, so raw joints jitter by ~2 px (about 70% of a joint's real motion per frame).
 
 Per frame the `pose` vector (POSE_DIM = 70) is built from the joints that carry crossing intent:
   head    nose                      (where the pedestrian is looking)
@@ -87,9 +92,54 @@ def load_openpose(s):
     return kp
 
 
-def load_keypoints(s, src=None):
+def load_keypoints(s, src=None, smooth=None):
     src = src or os.environ.get("CW_POSE_SRC", DEFAULT_SRC)
-    return load_openpose(s) if src == "openpose" else load_yolo(s, src)
+    kp = load_openpose(s) if src == "openpose" else load_yolo(s, src)
+    smooth = smooth if smooth is not None else os.environ.get("CW_POSE_SMOOTH", "")
+    return temporal_cleanup(kp, smooth) if smooth else kp
+
+
+LR_PAIRS = [(L_SH, R_SH), (L_EL, R_EL), (L_WR, R_WR), (L_HIP, R_HIP), (L_KN, R_KN), (L_AN, R_AN)]
+SMOOTH_STEPS = ("swap", "fill", "sg")
+
+
+def temporal_cleanup(kp, spec):
+    """Clean (N,T,17,3) keypoint tracks over time; steps from CW_POSE_SMOOTH (see module docstring)."""
+    steps = {t.strip() for t in spec.split("+") if t.strip()}
+    bad = steps - set(SMOOTH_STEPS)
+    if bad:
+        raise ValueError(f"unknown CW_POSE_SMOOTH steps {sorted(bad)}; use {SMOOTH_STEPS}")
+    kp = kp.copy()
+    T = kp.shape[1]
+    if "swap" in steps:
+        for a, b in LR_PAIRS:
+            for t in range(1, T):
+                ok = (kp[:, t, [a, b], 2] > 0).all(-1) & (kp[:, t - 1, [a, b], 2] > 0).all(-1)
+                pa, pb, ca, cb = kp[:, t - 1, a, :2], kp[:, t - 1, b, :2], kp[:, t, a, :2], kp[:, t, b, :2]
+                keep = np.linalg.norm(ca - pa, axis=-1) + np.linalg.norm(cb - pb, axis=-1)
+                swap = np.linalg.norm(cb - pa, axis=-1) + np.linalg.norm(ca - pb, axis=-1)
+                m = ok & (swap < keep)
+                kp[m, t, a], kp[m, t, b] = kp[m, t, b].copy(), kp[m, t, a].copy()
+    if "fill" in steps:
+        for gap in (1, 2):
+            for t in range(1, T - gap):
+                hole = (kp[:, t:t + gap, :, 2] == 0).all(1)
+                m = (kp[:, t - 1, :, 2] > 0) & (kp[:, t + gap, :, 2] > 0) & hole       # (N,17)
+                for k in range(gap):
+                    w = (k + 1) / (gap + 1)
+                    v = (1 - w) * kp[:, t - 1] + w * kp[:, t + gap]
+                    kp[:, t + k] = np.where(m[..., None], v, kp[:, t + k])
+    if "sg" in steps:
+        from scipy.signal import savgol_coeffs
+        c = savgol_coeffs(5, 2)                                        # centred 5-tap filter
+        ok = kp[..., 2] > 0
+        xy = kp[..., :2].copy()
+        for t in range(2, T - 2):
+            win = ok[:, t - 2:t + 3].all(1)                            # (N,17): all 5 frames detected
+            v = np.tensordot(c, kp[:, t - 2:t + 3, :, :2], axes=([0], [1]))
+            xy[:, t] = np.where(win[..., None], v, xy[:, t])
+        kp[..., :2] = xy
+    return kp
 
 
 def _mid(kp, a, b):

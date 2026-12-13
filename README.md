@@ -277,6 +277,7 @@ uv run scripts/extract_pose.py                    # -> data/cache/pose_yolov8m-p
 
 uv run scripts/train.py --model transformer --opt --inputs motion,depth,pose --seeds 0,1,2 --name my_pose_run
 CW_POSE_FEATS=feet uv run scripts/train.py ...    # feature subsets: xy, present, vel, intent, head, torso, arms, feet
+CW_POSE_SMOOTH=swap+fill+sg uv run scripts/train.py ...   # temporal clean-up: L/R swap fix, gap fill, smoothing
 uv run scripts/train.py --model stgcn --inputs pose --opt --fusion early --group-drop 0 --seeds 0,1,2 --name pose_only_stgcn
 uv run scripts/stack.py --runs opt_transformer_motion-depth_ens,pose_only_stgcn_ens --name stack_md+stgcn
 uv run scripts/bootstrap_compare.py --base opt_transformer_motion-depth_ens --runs stack_md+stgcn
@@ -288,11 +289,13 @@ uv run scripts/demo_compare.py --pose --video set03/video_0010 --start 12040 --s
   labelled pedestrian. A pose is found in 89–94% of sample frames; pedestrians under 80 px tall are the weak spot.
 - **Features** (`crosswatch/pose.py`): 13 joints (nose, shoulders, elbows, wrists, hips, knees, ankles) x (x, y,
   present, vx, vy) normalised to the box, plus orientation, lean, head yaw, stride and wrist raise = 70 dims.
+  Optional temporal clean-up (`CW_POSE_SMOOTH`, off by default): YOLOv8 runs per frame, so raw joints jitter by
+  ~2 px; fixing left/right swaps, filling short gaps and Savitzky–Golay smoothing halve it.
 - **Models**: `pose` as a fusion input (late fusion, like `depth`); a pose-only ST-GCN (`crosswatch/pose_models.py`,
   `--model stgcn`); stacking on saved predictions (`scripts/stack.py`, fit on val only); knowledge distillation into a
   pose-free student (`scripts/teacher_soft_labels.py`, `train.py --teacher ... --kd-alpha ...`).
 - **Pipelines**: `scripts/run_pose_full.sh` (download + extract + main comparison), `run_pose_ablation.sh`,
-  `run_pose_stack.sh`, `run_pose_distill.sh`, `run_fair_seeds.sh`.
+  `run_pose_stack.sh`, `run_pose_distill.sh`, `run_fair_seeds.sh`, `run_pose_smooth.sh`.
   Significance: pedestrian-level paired bootstrap (`scripts/bootstrap_compare.py`, 636 test pedestrians, 2000
   resamples; `name_s*` averages over seeds, each at its own threshold). Error breakdown: `scripts/error_analysis.py`.
 
@@ -305,6 +308,8 @@ ensemble):
 | motion + pose | 0.875 (± 0.008) | 0.791 | 0.932 | 0.878 / 0.793 / 0.934 |
 | motion + depth | 0.880 (± 0.005) | 0.797 | 0.931 | 0.882 / 0.801 / 0.933 |
 | motion + depth + pose | 0.876 (± 0.013) | 0.792 | 0.930 | **0.885** / 0.802 / 0.934 |
+| motion + pose, cleaned keypoints | 0.876 (± 0.010) | 0.793 | **0.934** | 0.879 / 0.794 / **0.936** |
+| motion + depth + pose, cleaned keypoints | **0.880 (± 0.004)** | 0.796 | 0.932 | 0.883 / 0.802 / 0.935 |
 
 Pose-specific models (3-seed ensembles; Δ vs `opt_transformer_motion-depth_ens`):
 
@@ -322,6 +327,9 @@ Pose-specific models (3-seed ensembles; Δ vs `opt_transformer_motion-depth_ens`
   informative body part. Accuracy and F1 stay within noise of motion + depth, which already carries most of the
   1–2 s crossing intent; with depth present, single models with pose vary more across seeds (± 0.013 vs ± 0.005),
   and the 10-seed ensemble with pose has the highest accuracy (0.885).
+- Temporally cleaned keypoints (`scripts/pose_jitter.py`, `run_pose_smooth.sh`) improve the full motion + depth + pose
+  model by +0.004 accuracy and F1 (p < 0.05): it then matches motion + depth (0.880) with the smallest seed spread of
+  all (± 0.004), and pose's AUC gain over motion doubles to +0.004 (p < 0.01).
 - Depth gives single models +0.007 accuracy and F1 over motion only (p < 0.05) and the narrowest seed spread; an
   exploratory late-fusion gate test (commit `e664b0c`) supports the recipe's gate starting at 0.
 - Distillation compresses the ensemble into one model (~1.6 ms vs ~5 ms) at the same accuracy; the pose model's extra

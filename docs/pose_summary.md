@@ -6,24 +6,30 @@ Branch `feature/pose-estimation` · PIE test set, PAB protocol (3,816 samples fr
 
 1. **Reliable keypoints on the labelled pedestrian.** YOLOv8 finds a skeleton in 89–94% of frames (PAB's OpenPose
    files: ~40%), on the annotated person every time.
-2. **More consistent training.** Over 10 seeds, motion + pose models vary about half as much as motion-only models
+2. **Temporally cleaned keypoints.** YOLOv8 runs frame by frame, so raw joints jitter by ~2 px. Fixing left/right
+   swaps, filling short gaps and smoothing over time halves the jitter. With cleaned keypoints the full
+   motion + depth + pose model gains +0.004 accuracy and F1 (p < 0.05), matches motion + depth on accuracy (0.880)
+   with the smallest seed spread of any configuration (± 0.004), and pose's AUC gain over motion doubles to +0.004
+   (p < 0.01). See [Temporal consistency of the keypoints](#temporal-consistency-of-the-keypoints).
+3. **More consistent training.** Over 10 seeds, motion + pose models vary about half as much as motion-only models
    (accuracy ± 0.008 vs ± 0.014), a smaller version of the stabilising effect depth has.
-3. **Better ranking.** Adding pose to motion raises AUC by +0.002 (p = 0.03, 10 seeds). A separate pose model
+4. **Better ranking.** Adding pose to motion raises AUC by +0.002 (p = 0.03, 10 seeds). A separate pose model
    (ST-GCN) stacked onto the best model raises average precision by +0.018, also against a pose-free control
    (p = 0.01).
-4. **Real behaviour cues.** From keypoints alone, the pose model recognises looking at traffic (AUC 0.79) and
+5. **Real behaviour cues.** From keypoints alone, the pose model recognises looking at traffic (AUC 0.79) and
    walking (0.78) when trained with PIE's behaviour labels.
-5. **Feet carry the most signal.** Knees, ankles and stride are the most informative and most stable body part.
-6. **Highest-accuracy ensemble.** The 10-seed motion + depth + pose ensemble has the highest accuracy of the four
+6. **Feet carry the most signal.** Knees, ankles and stride are the most informative and most stable body part.
+7. **Highest-accuracy ensemble.** The 10-seed motion + depth + pose ensemble has the highest accuracy of the four
    input combinations (0.885), within noise of the others.
-7. **Interpretability.** Every shared demo video now shows the skeleton the model sees for each pedestrian, and the
+8. **Interpretability.** Every shared demo video now shows the skeleton the model sees for each pedestrian, and the
    keypoints show that crossers' legs start moving before their box does (see
    [Body language before crossing](#body-language-before-crossing)).
-8. **A cheaper deployable model.** Distilling the pose-aware ensemble gives one network with ensemble-level
+9. **A cheaper deployable model.** Distilling the pose-aware ensemble gives one network with ensemble-level
    accuracy at ~1/3 of the cost.
 
-**In one line:** pose adds behavioural cues, more consistent training and better ranking; accuracy and F1 stay within
-noise of the motion + depth model, which already captures most of the 1–2 s crossing intent from trajectory, ego
+**In one line:** pose adds behavioural cues, more consistent training and better ranking, and with temporally cleaned
+keypoints it joins motion + depth without any accuracy cost; accuracy and F1 stay within noise of the motion + depth
+model, which already captures most of the 1–2 s crossing intent from trajectory, ego
 speed and depth.
 
 Our existing models are unchanged: retraining the best configuration with `main` and with this branch gives
@@ -37,6 +43,7 @@ Everything plugs into the existing pipeline: the same sample index, splits, `tra
 | Part | File | What it does |
 |---|---|---|
 | Keypoints | `scripts/extract_pose.py`, `crosswatch/pose_overlay.py` | YOLOv8m-pose on a crop around each annotated PIE box; keeps the detection overlapping that box, so it is always the labelled pedestrian. Cache: 13 MB. |
+| Temporal clean-up | `crosswatch/pose.py` (`CW_POSE_SMOOTH`), `scripts/pose_jitter.py` | Opt-in, within the 16 observed frames: left/right swap fix, linear fill of gaps up to 2 frames, Savitzky–Golay smoothing (window 5). Off by default. |
 | `pose` input group | `crosswatch/pose.py` | 13 joints (nose, shoulders, elbows, wrists, hips, knees, ankles) with position, present flag and velocity, plus 5 intent cues: body orientation, lean, head turn, stride, raised hand. 70 dims per frame. Subsets via `CW_POSE_FEATS`. |
 | Pose-only ST-GCN | `crosswatch/pose_models.py` | Graph network over the skeleton sequence with mirror-flip augmentation; `--model stgcn`. |
 | Stacking | `scripts/stack.py` | Combines saved predictions of existing runs, weights fit on validation only; `--situation standing` adds a "pedestrian is standing" indicator. Never retrains or edits the input runs. |
@@ -56,18 +63,54 @@ scores every seed at its own threshold, so no single decision threshold drives t
 | motion + pose | 0.875 (± 0.008) | 0.791 | 0.932 | 0.878 / 0.793 / 0.934 |
 | motion + depth | 0.880 (± 0.005) | 0.797 | 0.931 | 0.882 / 0.801 / 0.933 |
 | motion + depth + pose | 0.876 (± 0.013) | 0.792 | 0.930 | **0.885** / 0.802 / 0.934 |
+| motion + pose, cleaned keypoints | 0.876 (± 0.010) | 0.793 | **0.934** | 0.879 / 0.794 / **0.936** |
+| motion + depth + pose, cleaned keypoints | **0.880 (± 0.004)** | 0.796 | 0.932 | 0.883 / 0.802 / 0.935 |
 
 - **Pose with motion:** AUC +0.002 (p = 0.03) and a narrower seed spread; accuracy +0.003 and F1 +0.001 are within
   noise (p 0.21 / 0.82).
 - **Depth with motion:** accuracy +0.007 (p < 0.01) and F1 +0.007 (p 0.04) for single models, and the narrowest
   seed spread of all.
-- **Pose with motion + depth:** single models are 0.003 lower in accuracy (p 0.01) and vary more (± 0.013 vs
-  ± 0.005); as a 10-seed ensemble this combination has the highest accuracy (0.885).
+- **Pose with motion + depth:** with raw keypoints, single models are 0.003 lower in accuracy (p 0.01) and vary more
+  (± 0.013 vs ± 0.005); as a 10-seed ensemble this combination has the highest accuracy (0.885). With cleaned
+  keypoints the gap closes: accuracy +0.001 (p 0.69), AUC +0.001 and AP +0.003 vs motion + depth, and the smallest
+  seed spread of all (± 0.004).
+- **Cleaned pose with motion:** AUC +0.004 vs motion only (p < 0.01), twice the gain of raw keypoints.
 - **Ensembles:** averaging 10 models smooths out run-to-run variation, and all four ensembles are within noise of
   each other (p ≥ 0.07).
 
 Earlier 3-seed ensemble comparisons in this branch moved by about ± 0.01 depending on where each ensemble's
 threshold landed; the 10-seed, seed-averaged numbers above are the ones to report.
+
+## Temporal consistency of the keypoints
+
+YOLOv8-pose estimates each frame independently, with no tracking, so the keypoints are less smooth over time than
+the hand-annotated PIE boxes (the same limitation per-frame depth models have had). Measured on the test set
+(`scripts/pose_jitter.py`; jitter = distance of a joint from the midpoint of its neighbours in the previous and next
+frame):
+
+| Keypoints | Jitter, median (box heights) | 90th percentile | In pixels | Short dropouts |
+|---|---|---|---|---|
+| Raw YOLOv8 | 0.015 | 0.082 | ~2.1 px | 2.1% of frames |
+| + left/right swap fix | 0.015 | 0.073 | ~2.0 px | 2.1% |
+| + fill gaps ≤ 2 frames | 0.015 | 0.075 | ~2.0 px | 0% |
+| **+ Savitzky–Golay smoothing** | **0.008** | **0.041** | **~1.1 px** | **0%** |
+| Annotated box centre, for reference | 0.0014 | | | |
+
+The raw noise is about 2 px whatever the pedestrian's size, which is ~70% of a joint's real motion per frame, and
+in relative terms it doubles for pedestrians under 80 px (0.030 vs 0.008 box heights above 200 px). Swaps of the
+left and right ankles or wrists cause most of the large jumps; arms are the noisiest part.
+
+Retraining the 10-seed comparison with cleaned keypoints (`CW_POSE_SMOOTH=swap+fill+sg`, everything else identical;
+`bash scripts/run_pose_smooth.sh`):
+
+| Cleaned vs raw keypoints | Δ acc | Δ F1 | Δ AUC | Δ AP |
+|---|---|---|---|---|
+| motion + pose | +0.000 (p 0.87) | +0.002 (p 0.38) | **+0.002 (p < 0.01)** | +0.003 (p 0.07) |
+| motion + depth + pose | **+0.004 (p < 0.01)** | **+0.004 (p 0.02)** | **+0.002 (p < 0.01)** | +0.002 (p 0.13) |
+
+Cleaning improves both models, most clearly the full one: it now matches motion + depth on accuracy (0.880 vs
+0.880, p 0.69) with slightly higher AUC and AP, and has the smallest seed spread of all configurations. Smoothing
+only uses the 16 observed frames, so no information from after the prediction time enters.
 
 ## Body language before crossing
 
@@ -193,6 +236,7 @@ git checkout feature/pose-estimation && uv sync
 uv run scripts/hf_sync.py pull --repo g3a/crosswatch-artifacts --what cache,pose,runs
 uv run scripts/train.py --model transformer --opt --inputs motion,depth,pose --seeds 0,1,2 --name my_run
 CW_POSE_FEATS=feet uv run scripts/train.py ...          # body-part / feature subsets
+CW_POSE_SMOOTH=swap+fill+sg uv run scripts/train.py ... # temporally cleaned keypoints
 uv run scripts/bootstrap_compare.py --base "fair_motion-depth_s*" --runs "my_run_s*"   # seed-averaged test
 ```
 
@@ -209,6 +253,8 @@ minutes per training configuration). They need the PIE clips and annotations (`b
 |---|---|---|
 | Keypoints + first comparison | `bash scripts/run_pose_full.sh` | `docs/results/pose/pose_results.md` |
 | 10-seed comparison | `bash scripts/run_fair_seeds.sh` | `docs/results/pose/fair_seeds*.md` |
+| Keypoint jitter, raw vs cleaned | `python scripts/pose_jitter.py` | `docs/results/pose/pose_jitter.md` |
+| Cleaned keypoints, 10 seeds | `bash scripts/run_pose_smooth.sh` (after the 10-seed runs) | `docs/results/pose/pose_smooth*.md` |
 | Body parts / feature subsets | `bash scripts/run_pose_ablation.sh` | `docs/results/pose/pose_ablation.md` |
 | Pose-only ST-GCN + stacking | `bash scripts/run_pose_stack.sh` | `docs/results/pose/pose_stack*.md` |
 | Distillation | `bash scripts/run_pose_distill.sh` | `docs/results/pose/pose_distill*.md` |
@@ -226,5 +272,5 @@ early stopping, thresholds and stacking weights.
 - Demo videos with skeletons: shared through the team's Hugging Face artifacts (`runs/pose_demos/`); re-create with
   `scripts/render_pose_demos.sh`
 - Pipelines: `scripts/run_pose_full.sh`, `run_pose_ablation.sh`, `run_pose_stack.sh`, `run_pose_distill.sh`,
-  `run_fair_seeds.sh`
+  `run_fair_seeds.sh`, `run_pose_smooth.sh`
 - Commands and design: README section "Pose stream (YOLOv8 keypoints)"
