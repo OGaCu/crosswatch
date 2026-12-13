@@ -80,6 +80,12 @@ def main():
     long_gap = clean.copy(); long_gap[0, 4:7, P.NOSE, 2] = 0                                    # 3 frames: kept missing
     assert (P.temporal_cleanup(long_gap, "fill")[0, 4:7, P.NOSE, 2] == 0).all()
     assert np.array_equal(P.temporal_cleanup(clean, "swap+fill+sg")[..., 2], clean[..., 2])
+    for st in ("sg7", "swap+kalman"):
+        out = P.temporal_cleanup(noisy, st)
+        assert np.abs(out[..., :2] - clean[..., :2]).mean() < np.abs(noisy[..., :2] - clean[..., :2]).mean(), st
+    kg = P.temporal_cleanup(gap, "kalman")                                   # Kalman fills the 2-frame gap
+    assert (kg[0, 7:9, P.NOSE, 2] > 0).all() and np.abs(kg[0, 7:9, P.NOSE, :2] - clean[0, 7:9, P.NOSE, :2]).max() < 0.02
+    assert (P.temporal_cleanup(long_gap, "kalman")[0, 4:7, P.NOSE, 2] == 0).all()
     try:
         P.temporal_cleanup(clean, "blur"); raise AssertionError("bad step accepted")
     except ValueError:

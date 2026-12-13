@@ -9,7 +9,10 @@ Source: CW_POSE_SRC = yolov8m-pose (default) | yolov8n-pose | ... | openpose
 Temporal clean-up (opt-in, within the 16 observed frames only): CW_POSE_SMOOTH = '+'-joined steps, default none
   swap   fix left/right swaps (swap a pair when that brings both joints closer to the previous frame)
   fill   linearly fill joint gaps of <= 2 frames between detections
-  sg     Savitzky-Golay smoothing (window 5, order 2) of x, y over each run of detected frames
+  sg     Savitzky-Golay smoothing (window 5, order 2) of x, y over each run of detected frames (interior frames)
+  sg7    Savitzky-Golay, window 7, also smoothing the first / last frames (off-centre fit at the window edges)
+  kalman constant-velocity Kalman filter + RTS smoother per joint, measurement noise scaled by 1 / confidence;
+         fills gaps of <= 2 frames itself and smooths up to the last observed frame
 YOLOv8-pose runs per frame, so raw joints jitter by ~2 px (about 70% of a joint's real motion per frame).
 
 Per frame the `pose` vector (POSE_DIM = 70) is built from the joints that carry crossing intent:
@@ -100,7 +103,67 @@ def load_keypoints(s, src=None, smooth=None):
 
 
 LR_PAIRS = [(L_SH, R_SH), (L_EL, R_EL), (L_WR, R_WR), (L_HIP, R_HIP), (L_KN, R_KN), (L_AN, R_AN)]
-SMOOTH_STEPS = ("swap", "fill", "sg")
+SMOOTH_STEPS = ("swap", "fill", "sg", "sg7", "kalman")
+KALMAN_R, KALMAN_Q = 0.015, 0.01     # measurement noise (~ measured jitter) and acceleration noise, box heights / frame
+
+
+def _gap_mask(ok, max_gap=2):
+    """(N,T,J) present after filling gaps of <= max_gap frames between detections."""
+    out = ok.copy()
+    T = ok.shape[1]
+    for gap in range(1, max_gap + 1):
+        for t in range(1, T - gap):
+            hole = (~ok[:, t:t + gap]).all(1)
+            out[:, t:t + gap] |= (ok[:, t - 1] & ok[:, t + gap] & hole)[:, None]
+    return out
+
+
+def _sg_edges(kp, w):
+    from scipy.signal import savgol_coeffs
+    ok = kp[..., 2] > 0
+    T, h = kp.shape[1], w // 2
+    xy = kp[..., :2].copy()
+    for t in range(T):
+        s = min(max(t - h, 0), T - w)
+        c = savgol_coeffs(w, 2, pos=t - s, use="dot")
+        win = ok[:, s:s + w].all(1)
+        v = np.tensordot(c, kp[:, s:s + w, :, :2], axes=([0], [1]))
+        xy[:, t] = np.where(win[..., None], v, xy[:, t])
+    return xy
+
+
+def _kalman(kp, r=KALMAN_R, q=KALMAN_Q):
+    """RTS-smoothed (N,T,J,2) positions, constant-velocity model, unit time step."""
+    N, T, J, _ = kp.shape
+    ok, z = kp[..., 2] > 0, kp[..., :2].astype(np.float64)
+    F = np.array([[1.0, 1.0], [0.0, 1.0]])
+    Q = q ** 2 * np.array([[0.25, 0.5], [0.5, 1.0]])
+    first = np.where(ok.any(1), ok.argmax(1), 0)                               # (N,J)
+    x = np.zeros((N, J, 2, 2))                                                 # [..., coord, (pos, vel)]
+    x[..., 0] = np.take_along_axis(z, first[:, None, :, None], 1)[:, 0]
+    P = np.broadcast_to(np.diag([1.0, 0.1]), (N, J, 2, 2)).copy()
+    xs_f, Ps_f, xs_p, Ps_p = [], [], [], []
+    for t in range(T):
+        if t > 0:
+            x = x @ F.T
+            P = F @ P @ F.T + Q
+        xs_p.append(x.copy()); Ps_p.append(P.copy())
+        R = r ** 2 / np.maximum(kp[:, t, :, 2], 0.3)                          # (N,J)
+        S_ = P[..., 0, 0] + R
+        K = P[..., :, 0] / S_[..., None]                                       # (N,J,2)
+        m = ok[:, t][..., None, None]
+        innov = z[:, t] - x[..., 0]                                            # (N,J,2)
+        x = np.where(m, x + innov[..., None] * K[:, :, None, :], x)
+        P = np.where(m, P - K[..., :, None] * P[..., None, 0, :], P)
+        xs_f.append(x.copy()); Ps_f.append(P.copy())
+    xs = xs_f[-1]
+    out = np.zeros((N, T, J, 2))
+    out[:, -1] = xs[..., 0]
+    for t in range(T - 2, -1, -1):
+        C_ = Ps_f[t] @ F.T @ np.linalg.inv(Ps_p[t + 1])                         # (N,J,2,2)
+        xs = xs_f[t] + np.einsum("njab,njcb->njca", C_, xs - xs_p[t + 1])
+        out[:, t] = xs[..., 0]
+    return out.astype(np.float32)
 
 
 def temporal_cleanup(kp, spec):
@@ -139,6 +202,15 @@ def temporal_cleanup(kp, spec):
             v = np.tensordot(c, kp[:, t - 2:t + 3, :, :2], axes=([0], [1]))
             xy[:, t] = np.where(win[..., None], v, xy[:, t])
         kp[..., :2] = xy
+    if "sg7" in steps:
+        kp[..., :2] = _sg_edges(kp, 7)
+    if "kalman" in steps:
+        ok = kp[..., 2] > 0
+        pres = _gap_mask(ok)
+        sm = _kalman(kp)
+        kp[..., :2] = np.where(pres[..., None], sm, kp[..., :2])
+        conf = np.where(ok, kp[..., 2], 0.5)
+        kp[..., 2] = np.where(pres, conf, 0)
     return kp
 
 

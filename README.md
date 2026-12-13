@@ -295,7 +295,7 @@ uv run scripts/demo_compare.py --pose --video set03/video_0010 --start 12040 --s
   `--model stgcn`); stacking on saved predictions (`scripts/stack.py`, fit on val only); knowledge distillation into a
   pose-free student (`scripts/teacher_soft_labels.py`, `train.py --teacher ... --kd-alpha ...`).
 - **Pipelines**: `scripts/run_pose_full.sh` (download + extract + main comparison), `run_pose_ablation.sh`,
-  `run_pose_stack.sh`, `run_pose_distill.sh`, `run_fair_seeds.sh`, `run_pose_smooth.sh`.
+  `run_pose_stack.sh`, `run_pose_distill.sh`, `run_fair_seeds.sh`, `run_pose_smooth.sh`, `run_pose_smooth_sweep.sh`.
   Significance: pedestrian-level paired bootstrap (`scripts/bootstrap_compare.py`, 636 test pedestrians, 2000
   resamples; `name_s*` averages over seeds, each at its own threshold). Error breakdown: `scripts/error_analysis.py`.
 
@@ -329,7 +329,8 @@ Pose-specific models (3-seed ensembles; Δ vs `opt_transformer_motion-depth_ens`
   and the 10-seed ensemble with pose has the highest accuracy (0.885).
 - Temporally cleaned keypoints (`scripts/pose_jitter.py`, `run_pose_smooth.sh`) improve the full motion + depth + pose
   model by +0.004 accuracy and F1 (p < 0.05): it then matches motion + depth (0.880) with the smallest seed spread of
-  all (± 0.004), and pose's AUC gain over motion doubles to +0.004 (p < 0.01).
+  all (± 0.004), and pose's AUC gain over motion doubles to +0.004 (p < 0.01). Stronger smoothing (window 7, Kalman) and feet-only
+  variants did not beat this light filter on validation (`run_pose_smooth_sweep.sh`).
 - Depth gives single models +0.007 accuracy and F1 over motion only (p < 0.05) and the narrowest seed spread; an
   exploratory late-fusion gate test (commit `e664b0c`) supports the recipe's gate starting at 0.
 - Distillation compresses the ensemble into one model (~1.6 ms vs ~5 ms) at the same accuracy; the pose model's extra

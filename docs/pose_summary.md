@@ -112,6 +112,24 @@ Cleaning improves both models, most clearly the full one: it now matches motion 
 0.880, p 0.69) with slightly higher AUC and AP, and has the smallest seed spread of all configurations. Smoothing
 only uses the 16 observed frames, so no information from after the prediction time enters.
 
+**Is there a better clean-up?** We compared stronger alternatives on the full motion + depth + pose model (10 seeds
+each, `bash scripts/run_pose_smooth_sweep.sh`), choosing on the validation set (seed-mean AUC, then F1) before
+looking at test:
+
+| Clean-up | Jitter (box heights) | Val acc | Val F1 | Val AUC | Test acc / F1 / AUC (seed mean) |
+|---|---|---|---|---|---|
+| **Swap fix + gap fill + Savitzky–Golay, window 5 (chosen)** | 0.008 | **0.879** | **0.712** | **0.885** | **0.880** / **0.796** / **0.932** |
+| Savitzky–Golay, window 7, last frames smoothed too | 0.004 | 0.876 | 0.708 | 0.883 | 0.877 / 0.794 / 0.930 |
+| Kalman filter + RTS smoother (constant velocity) | 0.002 | 0.875 | 0.706 | 0.882 | 0.875 / 0.792 / 0.930 |
+| Window 5, feet only | 0.008 | 0.871 | 0.702 | 0.883 | 0.877 / 0.796 / 0.931 |
+| Raw keypoints, for reference | 0.015 | 0.877 | 0.708 | 0.881 | 0.876 / 0.792 / 0.930 |
+
+The light window-5 filter is the best setting: it removes the frame-to-frame noise but keeps the most recent frames
+and the quick leg movements that signal a step. The stronger smoothers are smoother on paper, but they also damp real
+motion (median joint step 0.011–0.014 vs 0.017 box heights per frame), which is the cue pose adds. Validation and test
+rank the variants the same way. The next step beyond this would be better per-frame estimates (larger YOLO input or
+model, flip averaging) rather than more smoothing.
+
 ## Body language before crossing
 
 Every observed pedestrian-frame (74,365 frames, 1,653 pedestrians, all splits) binned by time to the PIE event,
@@ -255,6 +273,7 @@ minutes per training configuration). They need the PIE clips and annotations (`b
 | 10-seed comparison | `bash scripts/run_fair_seeds.sh` | `docs/results/pose/fair_seeds*.md` |
 | Keypoint jitter, raw vs cleaned | `python scripts/pose_jitter.py` | `docs/results/pose/pose_jitter.md` |
 | Cleaned keypoints, 10 seeds | `bash scripts/run_pose_smooth.sh` (after the 10-seed runs) | `docs/results/pose/pose_smooth*.md` |
+| Clean-up variants (sg7, Kalman, feet) | `bash scripts/run_pose_smooth_sweep.sh`, `python scripts/val_select.py` | `docs/results/pose/pose_smooth_sweep_val.md` |
 | Body parts / feature subsets | `bash scripts/run_pose_ablation.sh` | `docs/results/pose/pose_ablation.md` |
 | Pose-only ST-GCN + stacking | `bash scripts/run_pose_stack.sh` | `docs/results/pose/pose_stack*.md` |
 | Distillation | `bash scripts/run_pose_distill.sh` | `docs/results/pose/pose_distill*.md` |
@@ -272,5 +291,5 @@ early stopping, thresholds and stacking weights.
 - Demo videos with skeletons: shared through the team's Hugging Face artifacts (`runs/pose_demos/`); re-create with
   `scripts/render_pose_demos.sh`
 - Pipelines: `scripts/run_pose_full.sh`, `run_pose_ablation.sh`, `run_pose_stack.sh`, `run_pose_distill.sh`,
-  `run_fair_seeds.sh`, `run_pose_smooth.sh`
+  `run_fair_seeds.sh`, `run_pose_smooth.sh`, `run_pose_smooth_sweep.sh`
 - Commands and design: README section "Pose stream (YOLOv8 keypoints)"
