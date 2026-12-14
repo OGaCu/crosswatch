@@ -79,7 +79,8 @@ def run(a, seed, data):
     dev = get_device(a.device)
     tr, va, te = data
     model = build_model(a.model, tr.dims(), fusion=a.fusion, d_model=a.d_model, dropout=a.dropout, layers=a.layers,
-                        group_drop=a.group_drop, feat_noise=a.feat_noise).to(dev)
+                        group_drop=a.group_drop, feat_noise=a.feat_noise, base_groups=a.base.split(","),
+                        traj_dim=tr.future.shape[1] if a.traj_aux > 0 else 0).to(dev)
     ema = AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(a.ema)) if a.ema > 0 else None
     evalm = lambda: ema.module if ema is not None else model  # noqa: E731
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=a.wd)
@@ -99,7 +100,11 @@ def run(a, seed, data):
         for x, y in ltr:
             x, y = to_dev(x, dev), y.to(dev)
             yt = y * (1 - a.label_smooth) + 0.5 * a.label_smooth
-            loss = loss_fn(model(x), yt)
+            if a.traj_aux > 0:
+                logit, traj = model(x, return_traj=True)
+                loss = loss_fn(logit, yt) + a.traj_aux * F.smooth_l1_loss(traj, x["future"])
+            else:
+                loss = loss_fn(model(x), yt)
             opt.zero_grad(); loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step(); tot += loss.item() * len(y)
@@ -175,6 +180,10 @@ def main():
     ap.add_argument("--select", choices=["auc", "loss", "auc_ma3"], default="auc",
                     help="validation criterion for checkpoint choice and early stopping")
     ap.add_argument("--tune-thr", dest="tune_thr", action="store_true", help="threshold = max (F1 + bacc) / 2 on val")
+    ap.add_argument("--base", default="motion",
+                    help="late fusion: groups in the ungated, unregularised base stream (e.g. motion,traffic)")
+    ap.add_argument("--traj-aux", dest="traj_aux", type=float, default=0.0,
+                    help="weight of an auxiliary loss predicting the next 1 s of pedestrian offsets + ego speed")
     a = ap.parse_args()
     if a.opt:
         user = {k.split("=")[0].lstrip("-").replace("-", "_") for k in sys.argv[1:] if k.startswith("--")}
@@ -186,7 +195,7 @@ def main():
     a.seed_list = [int(s) for s in a.seeds.split(",")]
     a.name = a.name or f"dinov2_{a.model}"
     inputs = a.inputs.split(",")
-    data = [CrossingDataset(s, inputs, a.emb) for s in ("train", "val", "test")]
+    data = [CrossingDataset(s, inputs, a.emb, traj_targets=a.traj_aux > 0) for s in ("train", "val", "test")]
     a.pca_state = None
     if a.pca:
         pca = fit_pca(data[0], a.pca)

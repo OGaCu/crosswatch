@@ -6,6 +6,7 @@ Feature groups (choose with --inputs):
   scene  (16, 768)  DINOv2 embedding of the whole frame
   motion (16, 9)    normalised box, centre velocity, log height change, ego speed and its change
   depth  (16, 8)    physical metric-depth features (HF pie-pedestrian-depth), see crosswatch/depth.py
+  traffic / ego / pdm  scene context from PIE annotations, see crosswatch/context.py
 """
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from . import config as C
 from . import samples as S
 
 MOTION_DIM = 9
+CONTEXT = ("traffic", "ego", "pdm")
+NON_VISUAL = ("motion", "depth") + CONTEXT
 
 
 def motion_features(s):
@@ -63,10 +66,11 @@ def load_embeddings(s, model="dinov2_vits14", groups=("ped", "ctx", "scene")):
 
 
 class CrossingDataset(Dataset):
-    def __init__(self, split, inputs=("ped", "ctx", "scene", "motion"), emb_model="dinov2_vits14", samples=None):
+    def __init__(self, split, inputs=("ped", "ctx", "scene", "motion"), emb_model="dinov2_vits14", samples=None,
+                 traj_targets=False):
         self.s = samples if samples is not None else S.load(split)
         self.inputs = list(inputs)
-        vis = [g for g in self.inputs if g not in ("motion", "depth")]
+        vis = [g for g in self.inputs if g not in NON_VISUAL]
         self.feats = load_embeddings(self.s, emb_model, vis) if vis else {}
         if "motion" in self.inputs:
             self.feats["motion"] = motion_features(self.s)
@@ -74,6 +78,15 @@ class CrossingDataset(Dataset):
             from .depth import depth_features
             self.feats["depth"] = depth_features(split, self.s)
             assert len(self.feats["depth"]) == len(self.s["label"]), "depth cache is stale: rerun python -m crosswatch.depth"
+        ctx = [g for g in self.inputs if g in CONTEXT]
+        if ctx or traj_targets:
+            from .context import load as load_context
+            z = load_context(split, ctx + (["future", "fspeed"] if traj_targets else []))
+            for g in ctx:
+                self.feats[g] = z[g]
+            if traj_targets:            # training target only, never an input group
+                self.future = np.concatenate([np.clip(z["future"], -5, 5), z["fspeed"]], 1).astype(np.float32)
+        self.traj_targets = traj_targets
         self.y = self.s["label"].astype(np.float32)
         self.occ = self.s.get("occlusion", np.zeros(self.s["frames"].shape, np.int8))
 
@@ -86,6 +99,8 @@ class CrossingDataset(Dataset):
     def __getitem__(self, i):
         x = {g: torch.from_numpy(self.feats[g][i].astype(np.float32)) for g in self.inputs}
         x["occlusion"] = torch.from_numpy(self.occ[i].astype(np.int64))
+        if self.traj_targets:
+            x["future"] = torch.from_numpy(self.future[i])
         return x, torch.tensor(self.y[i])
 
 
@@ -93,7 +108,7 @@ def fit_pca(train, k):
     """PCA per visual group, fit on the training set only. Returns {group: (mean, components (D,k))}."""
     out = {}
     for g in train.inputs:
-        if g in ("motion", "depth") or train.feats[g].shape[-1] <= k:
+        if g in NON_VISUAL or train.feats[g].shape[-1] <= k:
             continue
         x = train.feats[g].reshape(-1, train.feats[g].shape[-1]).astype(np.float32)
         mu = x.mean(0)
