@@ -33,7 +33,7 @@ def main():
     df = pd.DataFrame(rows)
     cols = ["run", "seeds"] + [f"val_{k}" for k in ("f1", "auc")] + [f"test_{k}" for k in KEYS] + ["ens_test"]
     print(df[[c for c in cols if c in df]].to_markdown(index=False))
-    print("\nens_test = 5-seed ensemble on test: acc / F1 / AUC / auc_pab")
+    print("\nens_test = seed ensemble on test: acc / F1 / AUC / auc_pab")
 
 
 if __name__ == "__main__":
