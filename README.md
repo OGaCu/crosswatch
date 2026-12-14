@@ -3,10 +3,11 @@
 Predict whether a pedestrian will start crossing **1–2 s ahead**, from 0.5 s of dashcam video (PIE dataset).
 Everything is PyTorch and runs on CUDA, Apple Silicon (MPS) or CPU.
 
-**Headline (test set, `optimize` branch):** a regularised Transformer on trajectory + ego speed + metric depth
-(`opt_transformer_motion-depth`, 3-seed ensemble) reaches **acc 0.884 · F1 0.804 · AUC 0.934 · auc_pab 0.872**,
-against PCPA's published 0.86 / 0.77 / – / 0.86 and our PCPA reproduction 0.820 / 0.730 / 0.906 / 0.833.
-See [Optimized models: results](#optimized-models-results).
+**Headline (test set):** adding scene context (traffic lights, crosswalks, signs, nearby road users) to the
+regularised Transformer on trajectory + ego speed + metric depth reaches **acc 0.900 · F1 0.830 · AUC 0.951 ·
+auc_pab 0.890** (`cloud_final`, 3-seed ensemble), up from 0.884 / 0.804 / 0.934 / 0.872 without context, against
+PCPA's published 0.86 / 0.77 / – / 0.86 and our PCPA reproduction 0.820 / 0.730 / 0.906 / 0.833.
+See [Scene context: results](#scene-context-results) and [Optimized models: results](#optimized-models-results).
 
 ## Quickstart
 
@@ -259,6 +260,44 @@ What the numbers say:
 - Gains hold at every horizon: ensemble AUC at 1.0–1.3 s / 1.3–1.7 s / 1.7–2 s before crossing is
   0.947 / 0.939 / 0.916 (opt TF motion+depth) vs 0.913 / 0.905 / 0.900 (our PCPA), and occluded-sample AUC rises
   from 0.880 to 0.921.
+
+## Scene context: results
+
+38% of the motion + depth model's errors are pedestrians standing near the ego car while it waits, where the box
+trajectory says nothing. `crosswatch/context.py` adds three input groups from PIE's own annotations (observed
+frames only): `traffic` (traffic-light and pedestrian-signal state, crosswalk distance, signs, vehicles, nearby
+pedestrians, red-minus-green gated by "ego stopped"), `ego` (IMU, heading and GPS-speed change) and `pdm`
+(GTransPDM-style box position relative to the centre line). `--traj-aux 0.5` adds a training-only head that
+predicts the next 1 s of pedestrian offsets and ego speed.
+
+```bash
+uv run python -m crosswatch.context                     # -> data/cache/context_{split}.npz (~20 s)
+uv run scripts/train.py --model transformer --opt --seeds 0,1,2 --name final \
+  --inputs motion,depth,traffic,pdm --traj-aux 0.5
+bash scripts/run_context_cloud.sh                       # all rows below + timing -> runs/context_cloud.md
+```
+
+Cloud L4, seeds 0,1,2. The motion + depth rerun matches `opt_transformer_motion-depth` exactly. Ensemble on test;
+Δ = pedestrian bootstrap 95% CI vs motion + depth.
+
+| inputs | acc ↑ | F1 ↑ | AUC ↑ | ΔF1 | ms / prediction ↓ |
+|---|---|---|---|---|---|
+| motion, depth | 0.884 | 0.804 | 0.934 | – | 7.5 |
+| + traffic | 0.898 | **0.832** | 0.950 | +0.028 [+0.005, +0.051] | |
+| + traffic, `--traj-aux 0.5` | 0.896 | 0.823 | 0.949 | +0.019 [−0.002, +0.041] | |
+| **+ traffic, pdm, `--traj-aux 0.5`** | **0.900** | 0.830 | 0.951 | +0.026 [+0.002, +0.052] | 8.6 |
+| + traffic, ego, pdm, `--traj-aux 0.5` | 0.892 | 0.825 | **0.952** | +0.021 [+0.002, +0.043] | 9.0 |
+
+- **Traffic gives the robust gain.** Accuracy on stopped-ego samples rises 0.825 → 0.876–0.886, and missed crossings
+  fall from 168 to 109–150. A red light is visible for 43% of crossers vs 6% of non-crossers (train).
+- **Trajectory aux, pdm and ego** each change scores within seed noise. Traffic in the ungated base stream
+  (`--base motion,traffic`) did not help (laptop ablation: `docs/results/context_results.md`).
+- **Cost:** +1 ms per prediction (3-model ensemble, batch 1, `scripts/time_context.py`) and +0.44 ms of CPU to
+  build the features; parameters +5%.
+- **Caveat:** traffic objects and IMU are PIE ground-truth annotations, like the boxes the benchmark uses. A deployed
+  system would need a traffic-light detector and a state classifier (not timed here).
+
+Full tables: `docs/results/context_cloud.md` (cloud) and `docs/results/context_results.md` (laptop, 5 seeds).
 
 ## Protocol (PedestrianActionBenchmark, WACV 2021)
 
