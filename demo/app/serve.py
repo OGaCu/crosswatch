@@ -29,6 +29,10 @@ from crosswatch import config as C  # noqa: E402
 STATIC = APP / "static"
 OUT = C.ROOT / "data" / "demo_app"
 RUNS = {"pcpa": "pcpa", "tf": "opt_transformer_motion-depth_ens", "gru": "opt_gru_ped-ctx-scene-motion-depth_ens"}
+# the traffic-light model, as demo/app/build.py picks it: the team's cloud runs, else the CPU retrain
+_tfc = next((r for r in ("cloud_final_ens", "cpu_final_ens") if (C.RUNS_DIR / r / "test_preds.csv").exists()), None)
+if _tfc:
+    RUNS["tfc"] = _tfc
 BUILD = {"proc": None, "id": None, "log": OUT / "_build.log", "lock": threading.Lock()}
 
 

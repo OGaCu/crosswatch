@@ -8,10 +8,27 @@ The left column shows the stages, the right shows the result:
 | Video | raw fisheye dashcam frame, ego speed | raw PIE video (local), PIE annotations |
 | Undistort + track | pinhole view (960×540, f = 403 px) with the pedestrian tracks | calibration from `DJPAUL25/pie-pedestrian-depth`, PIE annotations |
 | Depth | metric depth map, metres per scored pedestrian | `pie_da2` weights from `DJPAUL25/metric_depth_network-dp2`, run here; per-pedestrian values from `DJPAUL25/pie-pedestrian-depth` |
-| Ground truth · Transformer · PCPA · GRU | zoomed view: truth (orange will cross / blue won't), each model ✓/✗ per pedestrian, running tally | `test_preds.csv` from `g3a/crosswatch-artifacts` |
+| Traffic lights | traffic lights in their state (red / yellow / green, pedestrian walk signals) and crosswalks | PIE traffic annotations, the source of the model's `traffic` inputs (`crosswatch/context.py`) |
+| Ground truth · Transformer + traffic · Transformer, no traffic · PCPA | zoomed view: truth (orange will cross / blue won't), each model ✓/✗ per pedestrian, running tally | `test_preds.csv` of each run (below) |
+
+The models compared: **Transformer + traffic** is the headline model (motion, depth, traffic, pdm, `--traj-aux 0.5`,
+3-seed ensemble; README "Scene context"). `build.py` uses the team's cloud runs `runs/cloud_final_ens` when present
+(pushed to `g3a/crosswatch-artifacts` with `scripts/hf_sync.py`), otherwise `runs/cpu_final_ens`, the same recipe
+retrained on CPU (test acc 0.894 / F1 0.828 / AUC 0.950 vs the cloud 0.900 / 0.830 / 0.951; CPU and CUDA
+training do not give identical weights):
+
+```bash
+.venv-demo/bin/python -m crosswatch.context
+.venv-demo/bin/python scripts/train.py --model transformer --opt --seeds 0,1,2 --name cpu_final \
+    --inputs motion,depth,traffic,pdm --traj-aux 0.5 --device cpu      # ~4 min
+.venv-demo/bin/python scripts/ensemble.py --prefix cpu_final
+```
+
+**Transformer, no traffic** is `opt_transformer_motion-depth_ens`; PCPA is the `pcpa` baseline (both from
+`g3a/crosswatch-artifacts`).
 
 **Upload.** The app opens on a drop zone. Drop a clip (or click a sample under it) and it plays a short,
-simulated inference run: Undistort → Motion (boxes, trajectories, ego speed) → Depth, about 7 s in all, then opens the comparison above. Nothing is
+simulated inference run: Undistort → Motion (boxes, trajectories, ego speed) → Depth → Traffic lights, about 8 s in all, then opens the comparison above. Nothing is
 computed in the browser: the pauses stand in for inference time, and every value shown is the precomputed result.
 A dropped file is matched to a built clip by its SHA-256 (the `<id>.mp4` files `build.py` writes; the sample chips'
 ↓ links download them) or by a clip id / `video_XXXX` in its name. Any other file is refused, not guessed.
@@ -30,7 +47,8 @@ hf auth login                                   # once, if not logged in: g3a/cr
 python3 demo/app/serve.py                       # then open http://127.0.0.1:8000 (any Python 3: stdlib only)
 ```
 
-`build.py --clip v0008_curb` rebuilds one clip. In the app, the **+** button lists every test video and the
+`build.py --clip v0008_curb` rebuilds one clip; `build.py --refresh` updates the built clips' predictions and
+traffic objects only (seconds, no depth), e.g. after the cloud runs are pulled. In the app, the **+** button lists every test video and the
 pedestrians predicted in it (with how many predictions each model gets right), and builds the clip you pick in the
 background. Or from the shell:
 
