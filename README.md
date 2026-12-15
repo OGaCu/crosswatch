@@ -9,6 +9,33 @@ auc_pab 0.890** (`cloud_final`, 3-seed ensemble), up from 0.884 / 0.804 / 0.934 
 PCPA's published 0.86 / 0.77 / – / 0.86 and our PCPA reproduction 0.820 / 0.730 / 0.906 / 0.833.
 See [Scene context: results](#scene-context-results) and [Optimized models: results](#optimized-models-results).
 
+## See it in action
+
+Three real PIE test clips (set03) where the ego car is stopped at a light. Trajectory alone can't tell who will
+cross there; the full model also reads the traffic context. Each panel shows one model: green ✓ = right,
+red ✗ = wrong, dashed = not predicted yet. The header counts correct predictions so far in the clip.
+Top-left is the ground truth (orange = will cross, blue = won't).
+
+**A crowd crosses at the light.** `video_0015`, frames 2950–3310: full model **35/45** correct, vs 19/45 without
+context and 9/45 for PCPA.
+
+![A crowd crossing in front of the stopped car](demo/previews/stopped_crowd_crossing.gif)
+
+<table><tr>
+<td width="50%"><b>Waiting at the light, no false alarm.</b> <code>video_0010</code>, frames 6400–6700:
+full model <b>26/32</b>, vs 9/32 without context and 8/32 for PCPA.<br>
+<img src="demo/previews/stopped_waiting_at_light.gif" alt="Pedestrians waiting at a light"></td>
+<td width="50%"><b>A waiting pedestrian at the kerb.</b> <code>video_0015</code>, frames 6560–6800:
+full model <b>18/18</b>, vs 0/18 for both other models.<br>
+<img src="demo/previews/stopped_waiting_occluded.gif" alt="A pedestrian waiting at the kerb"></td>
+</tr></table>
+
+These clips were picked to show the gain. Over the whole test set, the full model is right on 0.886 of
+stopped-car predictions, vs 0.825 without context
+([Scene context: results](#scene-context-results)). Sharper MP4 versions are in
+[`demo/previews/`](demo/previews/). To re-render one:
+`uv run scripts/demo_compare.py --video set03/video_0015 --start 2950 --seconds 12 --runs pcpa,cloud_motion-depth_ens,cloud_final_ens --labels "PCPA (baseline),Ours w/o context,Ours (full model)" --panel-width 640`.
+
 ## Quickstart
 
 The environment is managed with [uv](https://docs.astral.sh/uv/) (`curl -LsSf https://astral.sh/uv/install.sh | sh`
