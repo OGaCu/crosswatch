@@ -23,13 +23,15 @@ const PIPE = [
   { id: "video", t: "Video" },
   { id: "tracks", t: "Undistort + track" },
   { id: "depth", t: "Depth" },
+  { id: "traffic", t: "Traffic lights" },
 ];
 const OUT = [
   { id: "gt", t: "Ground truth" },
-  { id: "tf", t: "Transformer", ours: true },
+  { id: "tfc", t: "Transformer + traffic", ours: true },
+  { id: "tf", t: "Transformer, no traffic" },
   { id: "pcpa", t: "PCPA" },
-  { id: "gru", t: "GRU" },
 ];
+const LIGHT = { red: "#ff453a", yellow: "#ffd60a", green: "#30d158" };
 const SPEED = 0.5;   // playback rate (x real time)
 
 const S = { clips: [], clip: null, imgs: {}, loaded: 0, k: 0, playing: false, userPaused: false, crops: null, last: 0, acc: 0,
@@ -228,7 +230,7 @@ function draw() {
   $("#playBtn").textContent = S.playing ? "❚❚" : "▶︎";
   $("#playBtn").setAttribute("aria-label", S.playing ? "Pause" : "Play");
   const latest = latestPreds();
-  drawVideo(); drawTracks(); drawDepth();
+  drawVideo(); drawTracks(); drawDepth(); drawTraffic();
   for (const o of OUT) drawOutput(o.id, latest);
   drawTimeline();
 }
@@ -259,6 +261,45 @@ function drawDepth() {
   }
 }
 
+// traffic lights (box + lamp in its state colour + label) and crosswalks, in the undistorted view
+function drawTrafficObjects(ctx, list, pulse = 0) {
+  for (const [kind, , b] of list) {
+    if (kind !== "crosswalk") continue;
+    ctx.save(); ctx.fillStyle = "rgba(255,255,255,.14)"; ctx.fillRect(b[0], b[1], b[2] - b[0], b[3] - b[1]); ctx.restore();
+    rect(ctx, b, "rgba(255,255,255,.8)", 2, [10, 8]);
+  }
+  const placed = [], said = new Set();
+  const lights = list.filter((o) => o[0] !== "crosswalk").sort((a, b) => (b[2][3] - b[2][1]) - (a[2][3] - a[2][1]));
+  for (const [kind, st, b] of lights) {
+    const col = LIGHT[st] || "#c8c8c8", cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
+    const r0 = Math.max(9, 0.35 * Math.max(b[2] - b[0], b[3] - b[1]));
+    rect(ctx, [b[0] - 3, b[1] - 3, b[2] + 3, b[3] + 3], col, 3);
+    if (pulse) {
+      ctx.save(); ctx.strokeStyle = col; ctx.globalAlpha = 1 - pulse; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(cx, cy, r0 + 40 * pulse, 0, 7); ctx.stroke(); ctx.restore();
+    }
+    const text = kind === "ped_light" ? (st === "green" ? "walk" : st === "red" ? "don't walk" : "ped signal")
+      : (st ? `${st} light` : "light");
+    const y = b[1] - 8;
+    if (said.has(text) || overlaps(tagBox(ctx, text, b[2] + 6, y + 40, 36), placed)) continue;   // one label per state
+    said.add(text);
+    placed.push(tag(ctx, text, b[2] + 6, y + 40, col, 36));
+  }
+}
+// state of the largest regular light in view (what the car would react to)
+function mainLight(list) {
+  const l = list.filter((o) => o[0] === "light" && o[1]).sort((a, b) => (b[2][3] - b[2][1]) - (a[2][3] - a[2][1]))[0];
+  return l ? l[1] : "";
+}
+
+function drawTraffic() {
+  const T = V.pipe.traffic, ctx = T.c.getContext("2d"), list = fr().traffic || [];
+  base(ctx, "und");
+  drawTrafficObjects(ctx, list);
+  const st = mainLight(list);
+  T.v.textContent = st ? `● ${st}` : "";
+  T.v.style.color = LIGHT[st] || "";
+}
 
 function drawOutput(k, latest) {
   const T = V.out[k], ctx = T.c.getContext("2d"), c = S.clip, f = curF();
@@ -318,9 +359,10 @@ function step(d) { S.userPaused = true; pause(); S.k = clamp(S.k + d, 0, S.clip.
 // Every number is precomputed by build.py: a dropped file is matched to a built clip (by content hash, else by
 // name) and its results are replayed stage by stage, with short pauses standing in for inference time.
 const STAGES = [
-  { id: "undistort", t: "Undistort", c: "fisheye → pinhole", say: "Undistorting frames", ms: 1500 },
-  { id: "motion", t: "Motion", c: "boxes · trajectory · ego speed", say: "Tracking pedestrians", ms: 2300 },
-  { id: "depth", t: "Depth", c: "metric depth per pedestrian", say: "Estimating depth", ms: 2100 },
+  { id: "undistort", t: "Undistort", c: "fisheye → pinhole", say: "Undistorting frames", ms: 1300 },
+  { id: "motion", t: "Motion", c: "boxes · trajectory · ego speed", say: "Tracking pedestrians", ms: 2000 },
+  { id: "depth", t: "Depth", c: "metric depth per pedestrian", say: "Estimating depth", ms: 1800 },
+  { id: "traffic", t: "Traffic lights", c: "light state · crosswalks", say: "Reading traffic lights", ms: 1800 },
   { id: "compare", t: "Compare", c: "vs ground truth and baselines", say: "", ms: 0 },
 ];
 const R = { token: 0, stage: -1, t0: 0, dur: 1, trails: null, url: null };
@@ -430,7 +472,7 @@ function runFrame(now) {
   if (R.stage >= 0) {
     const ctx = $("#runCanvas").getContext("2d"), u = clamp((now - R.t0) / R.dur, 0, 1), st = STAGES[R.stage].id;
     const k = Math.min(S.clip.n - 1, Math.floor(u * S.clip.n));
-    ({ undistort: runUndistort, motion: runMotion, depth: runDepth })[st](ctx, u, k, now);
+    ({ undistort: runUndistort, motion: runMotion, depth: runDepth, traffic: runTraffic })[st](ctx, u, k, now);
     $("#runCaption").textContent = `${STAGES[R.stage].say} · frame ${k + 1}/${S.clip.n}`;
   }
   requestAnimationFrame(runFrame);
@@ -484,6 +526,13 @@ function runMotion(ctx, u, k) {
   ctx.fillText(`${(sp[k] || 0).toFixed(0)} km/h`, 18, y0 - hh / 2);
 }
 
+function runTraffic(ctx, u, k, now) {
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+  const und = imgAt("und", k); if (und) ctx.drawImage(und, 0, 0, W, H);
+  ctx.fillStyle = "rgba(0,0,0,.3)"; ctx.fillRect(0, 0, W, H);
+  drawTrafficObjects(ctx, S.clip.frames[k].traffic || [], (now / 900) % 1);
+}
+
 function runDepth(ctx, u, k) {
   ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
   const und = imgAt("und", k), dep = imgAt("depth", k), scan = ease(u * 1.4) * H;
@@ -532,7 +581,7 @@ async function loadEvents(v) {
       $("#dlgTitle").value = `Pedestrian ${short(e.pid)} (${word})`;
     } }, h("span", { class: "mono" }, `${e.first}–${e.last}`),
     h("span", { style: `color:${e.label ? C.orange : C.blue}` }, `${short(e.pid)} · ${word}`),
-    h("span", {}, `Transformer ${e.tf} · PCPA ${e.pcpa} · GRU ${e.gru} (of ${e.n})`)));
+    h("span", {}, `${e.tfc != null ? `+traffic ${e.tfc} · ` : ""}Transformer ${e.tf} · PCPA ${e.pcpa} (of ${e.n})`)));
   }
 }
 async function startBuild() {

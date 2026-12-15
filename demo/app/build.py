@@ -54,8 +54,15 @@ HF_DIR = C.ROOT / "data" / "depth_hf"
 WEIGHTS_REPO, WEIGHTS_FILE = "DJPAUL25/metric_depth_network-dp2", "pie_dp2_run1/epoch_1.pth"
 DA2_DIR, DA2_COMMIT = C.THIRD_PARTY / "Depth-Anything-V2", "a561b849ebae10a6f5ef49e26c83cbbcd36c71bf"
 PIE_URL = "https://data.nvision2.eecs.yorku.ca/PIE_dataset/PIE_clips/{set}/{vid}.mp4"
+# the traffic-light model (motion + depth + traffic + pdm, --traj-aux 0.5): the team's cloud runs when present
+# (scripts/run_context_cloud.sh, pulled with scripts/hf_sync.py), else a CPU retrain of the same recipe:
+#   python -m crosswatch.context
+#   python scripts/train.py --model transformer --opt --seeds 0,1,2 --name cpu_final \
+#       --inputs motion,depth,traffic,pdm --traj-aux 0.5 --device cpu && python scripts/ensemble.py --prefix cpu_final
+TRAFFIC_RUNS = ["cloud_final_ens", "cpu_final_ens"]
 RUNS = {"pcpa": ("pcpa", "PCPA (baseline)"),
         "tf": ("opt_transformer_motion-depth_ens", "Ours: Transformer motion+depth"),
+        "tfc": (None, "Ours: Transformer + traffic"),
         "gru": ("opt_gru_ped-ctx-scene-motion-depth_ens", "Ours: GRU full visual")}
 TF_PREFIX = "opt_transformer_motion-depth"
 W, H = 960, 540                                    # undistorted pinhole view
@@ -81,13 +88,25 @@ def hf_download(**kw):
 
 
 def ensure_artifacts():
-    need = [f"runs/{r}/{f}" for r, _ in RUNS.values() for f in ("test_preds.csv", "metrics.json")]
+    need = [f"runs/{r}/{f}" for r, _ in RUNS.values() if r for f in ("test_preds.csv", "metrics.json")]
     need += ["data/cache/samples_test.npz", "data/cache/depth_test.npz"]
     seeds = sorted(C.RUNS_DIR.glob(f"{TF_PREFIX}_s[0-9]*/best.pt"))
     if any(not (C.ROOT / p).exists() for p in need) or not seeds:
         log(f"downloading predictions, checkpoints and caches from {ARTIFACTS} ...")
         hf_download(repo_id=ARTIFACTS, repo_type="model", local_dir=str(C.ROOT),
                     allow_patterns=need + [f"runs/{TF_PREFIX}_s*/best.pt", f"runs/{TF_PREFIX}_s*/metrics.json"])
+    if not any((C.RUNS_DIR / r / "test_preds.csv").exists() for r in TRAFFIC_RUNS):
+        try:                                                  # published after the first artifacts upload
+            hf_download(repo_id=ARTIFACTS, repo_type="model", local_dir=str(C.ROOT),
+                        allow_patterns=[f"runs/{r}/{f}" for r in TRAFFIC_RUNS for f in ("test_preds.csv", "metrics.json")])
+        except Exception as e:
+            log(f"  (no traffic-light runs on {ARTIFACTS}: {type(e).__name__})")
+    run = next((r for r in TRAFFIC_RUNS if (C.RUNS_DIR / r / "test_preds.csv").exists()), None)
+    if run is None:
+        sys.exit("no traffic-light model predictions (runs/cloud_final_ens or runs/cpu_final_ens): "
+                 "pull them with scripts/hf_sync.py, or train them (see TRAFFIC_RUNS in demo/app/build.py)")
+    RUNS["tfc"] = (run, RUNS["tfc"][1])
+    log(f"  traffic-light model: runs/{run}")
 
 
 def ensure_pie_annotations():
@@ -261,6 +280,65 @@ def r(x, n=3):
     return x
 
 
+def pie_db():
+    import pickle
+    db_file = C.PIE_PATH / "data_cache" / "pie_database.pkl"
+    if db_file.exists():
+        return pickle.loads(db_file.read_bytes())
+    import contextlib, io
+    with contextlib.redirect_stdout(io.StringIO()):
+        return C.pie_interface()(data_path=str(C.PIE_PATH)).generate_database()
+
+
+def traffic_objects(vdb, f0, end):
+    """Traffic lights (with their state) and crosswalks per frame, in the undistorted view: {frame: [[kind, state, box]]}."""
+    from crosswatch.undistort import Undistorter
+    U, STATE, out = Undistorter(), {1: "red", 2: "yellow", 3: "green"}, {}
+    for o in vdb["traffic_annotations"].values():
+        if o["obj_class"] not in ("traffic_light", "crosswalk"):
+            continue
+        kind = "crosswalk" if o["obj_class"] == "crosswalk" else ("ped_light" if o["obj_type"] == 2 else "light")
+        for i, f in enumerate(o["frames"]):
+            if f0 <= f < end:
+                b = U.box(o["bbox"][i])
+                if b is not None:
+                    out.setdefault(f, []).append([kind, STATE.get(o["state"][i], "") if o["state"] else "", r(b, 1)])
+    return out
+
+
+def model_preds(set_id, vid_id):
+    preds = {}
+    for k, (run, _) in RUNS.items():
+        df = pd.read_csv(C.RUNS_DIR / run / "test_preds.csv", dtype={"pid": str})
+        df = df[(df.set_id == set_id) & (df.vid_id == vid_id)]
+        preds[k] = {(p, int(f)): float(v) for p, f, v in zip(df.pid, df.last_frame, df.prob)}
+    return preds
+
+
+def run_metrics():
+    metrics = {}
+    for k, (run, label) in RUNS.items():
+        m = json.loads((C.RUNS_DIR / run / "metrics.json").read_text())["overall"]
+        metrics[k] = dict(run=run, label=label, acc=r(m["acc"]), auc=r(m["auc"]), f1=r(m["f1"]))
+    return metrics
+
+
+def refresh_clip(cdir):
+    """Update a built clip's predictions, model metrics and traffic objects without re-running depth."""
+    c = json.loads((cdir / "clip.json").read_text())
+    set_id, vid_id = c["video"].split("/")
+    preds = model_preds(set_id, vid_id)
+    for s in c["samples"]:
+        s["preds"] = {k: r(preds[k].get((s["pid"], s["last"]), np.nan), 4) for k in RUNS}
+    traffic = traffic_objects(pie_db()[set_id][vid_id], c["f0"], c["end"])
+    for fr in c["frames"]:
+        fr["traffic"] = traffic.get(fr["f"], [])
+    c["runs"] = run_metrics()
+    (cdir / "clip.json").write_text(json.dumps(c, separators=(",", ":")))
+    log(f"  refreshed {c['id']}: {len(c['samples'])} samples, traffic objects in "
+        f"{sum(bool(f['traffic']) for f in c['frames'])}/{len(c['frames'])} frames")
+
+
 def build_clip(spec, depth_model_cache={}, depth_every=1):
     t0 = time.time()
     set_id, vid_id = spec["video"].split("/")
@@ -285,11 +363,7 @@ def build_clip(spec, depth_model_cache={}, depth_every=1):
     dfeat = depth_features("test", test)[idx]
     draw = np.load(C.CACHE_DIR / "depth_test.npz")["raw"][idx]
     seeds, ens_thr, ens_logit = run_transformer({"motion": motion, "depth": dfeat})
-    preds = {}
-    for k, (run, _) in RUNS.items():
-        df = pd.read_csv(C.RUNS_DIR / run / "test_preds.csv", dtype={"pid": str})
-        df = df[(df.set_id == set_id) & (df.vid_id == vid_id)]
-        preds[k] = {(p, int(f)): float(v) for p, f, v in zip(df.pid, df.last_frame, df.prob)}
+    preds = model_preds(set_id, vid_id)
     ens_prob = 1 / (1 + np.exp(-ens_logit))
     csv_tf = np.array([preds["tf"][(str(test["pid"][i]), int(last[i]))] for i in idx])
     err = float(np.abs(ens_prob - csv_tf).max())
@@ -310,15 +384,7 @@ def build_clip(spec, depth_model_cache={}, depth_every=1):
                            for s in seeds])))
 
     # annotations: every pedestrian box (with its HF depth) + ego speed, per frame
-    import pickle
-    db_file = C.PIE_PATH / "data_cache" / "pie_database.pkl"
-    if db_file.exists():
-        db = pickle.loads(db_file.read_bytes())
-    else:
-        import contextlib, io
-        with contextlib.redirect_stdout(io.StringIO()):
-            db = C.pie_interface()(data_path=str(C.PIE_PATH)).generate_database()
-    vdb = db[set_id][vid_id]
+    vdb = pie_db()[set_id][vid_id]
     pq = pd.read_parquet(pq_path)
     pq = pq[(pq.frame >= f0) & (pq.frame < end)]
     evaluated = {s["pid"] for s in samples} | set(test["pid"][(test["set_id"] == set_id) & (test["vid_id"] == vid_id)])
@@ -332,6 +398,7 @@ def build_clip(spec, depth_model_cache={}, depth_every=1):
                          age=str(g.age.iloc[0]), intersection=str(g.intersection.iloc[0]),
                          signalized=str(g.signalized.iloc[0]))
     by_frame = {f: g for f, g in pq.groupby("frame")}
+    traffic = traffic_objects(vdb, f0, end)
 
     # frames: decode, undistort, depth
     from crosswatch.undistort import Undistorter
@@ -378,7 +445,7 @@ def build_clip(spec, depth_model_cache={}, depth_every=1):
                         fwd=r(p.forward_m, 2), occ=str(p.occlusion), action=str(p.action), look=str(p.look),
                         cross=str(p.cross),
                         d_ours=r(core_depth(dep, valid, box_u), 2) if box_u is not None else None))
-            frames.append(dict(f=f, speed=r(speed.get(f), 2), peds=rows))
+            frames.append(dict(f=f, speed=r(speed.get(f), 2), peds=rows, traffic=traffic.get(f, [])))
 
     for f in range(f0, end):
         ok, raw = cap.read()
@@ -395,10 +462,7 @@ def build_clip(spec, depth_model_cache={}, depth_every=1):
         flush(batch)
     cap.release()
 
-    metrics = {}
-    for k, (run, label) in RUNS.items():
-        m = json.loads((C.RUNS_DIR / run / "metrics.json").read_text())["overall"]
-        metrics[k] = dict(run=run, label=label, acc=r(m["acc"]), auc=r(m["auc"]), f1=r(m["f1"]))
+    metrics = run_metrics()
     clip = dict(
         id=spec["id"], title=spec.get("title", spec["id"]), note=spec.get("note", ""), video=spec["video"],
         start=start, end=end, f0=f0, n=end - f0, fps=C.FPS, size=[W, H], raw_size=[C.IMG_W, C.IMG_H],
@@ -430,8 +494,8 @@ def write_index():
     items = []
     for p in OUT.glob("*/clip.json"):
         c = json.loads(p.read_text())
-        tally = {k: [sum((s["preds"][k] is not None and (s["preds"][k] > 0.5) == bool(s["label"])) for s in c["samples"]),
-                     len(c["samples"])] for k in RUNS}
+        tally = {k: [sum((s["preds"].get(k) is not None and (s["preds"][k] > 0.5) == bool(s["label"]))
+                         for s in c["samples"]), len(c["samples"])] for k in c["runs"]}
         mp4 = export_mp4(p.parent, c["id"], c["fps"])
         items.append(dict(id=c["id"], title=c["title"], note=c["note"], video=c["video"], start=c["start"],
                           end=c["end"], tally=tally, sample=mp4.name if mp4 else None,
@@ -450,7 +514,16 @@ def main():
     ap.add_argument("--title", default=None)
     ap.add_argument("--note", default="")
     ap.add_argument("--depth-every", type=int, default=1, help="run the depth model on every Nth frame (faster)")
+    ap.add_argument("--refresh", action="store_true",
+                    help="update the built clips' predictions and traffic objects only (no video, no depth)")
     a = ap.parse_args()
+    if a.refresh:
+        ensure_artifacts(); ensure_pie_annotations()
+        for p in sorted(OUT.glob("*/clip.json")):
+            if not a.clip or p.parent.name == a.clip:
+                refresh_clip(p.parent)
+        write_index()
+        return
     if a.video:
         if not re.fullmatch(r"set03/video_\d{4}", a.video) or a.start is None:
             sys.exit("--video must be set03/video_XXXX (the test split) and needs --start")
