@@ -26,14 +26,16 @@ class Undistorter:
             hf_hub_download(REPO, "meta/calibration_data.json", repo_type="dataset", local_dir=str(HF_DIR))
         c = json.loads(path.read_text())
         self.K, self.D = np.array(c["K"]), np.array(c["D"]).reshape(4, 1)
-        s = scale                                   # remap at s x size, then area-downscale (sharper)
+        self.scale = s = scale                      # remap at s x size, then area-downscale (sharper)
         knew = np.array([[s * F, 0, s * W / 2], [0, s * F, s * H / 2], [0, 0, 1]])
         self.m1, self.m2 = cv2.fisheye.initUndistortRectifyMap(self.K, self.D, np.eye(3), knew, (s * W, s * H),
                                                                 cv2.CV_16SC2)
         self.p = np.array([[F, 0, W / 2], [0, F, H / 2], [0, 0, 1]])
 
-    def frame(self, raw_bgr):
-        return cv2.resize(cv2.remap(raw_bgr, self.m1, self.m2, cv2.INTER_LINEAR), (W, H), interpolation=cv2.INTER_AREA)
+    def frame(self, raw_bgr, full=False):
+        """Undistorted 960x540 view; full=True returns the scale x size remap (boxes then scale by the same factor)."""
+        u = cv2.remap(raw_bgr, self.m1, self.m2, cv2.INTER_LINEAR)
+        return u if full else cv2.resize(u, (W, H), interpolation=cv2.INTER_AREA)
 
     def points(self, xy):
         xy = np.asarray(xy, np.float64).reshape(-1, 1, 2)
