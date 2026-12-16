@@ -265,9 +265,9 @@ What the numbers say:
 ## Pose stream (YOLOv8 keypoints)
 
 An optional sixth input group, `pose`, and models built on it. Results summary:
-[`docs/pose_summary.md`](docs/pose_summary.md). Nothing here changes the existing models: the
-`opt_*` runs reproduce bit-for-bit (same seed, same machine) with and without this code, and every pose option is
-off unless asked for.
+[`docs/pose_summary.md`](docs/pose_summary.md). Nothing here changes the existing models: at the time
+of these runs, the `opt_*` runs reproduced bit-for-bit (same seed, same machine) with and without this code, and
+every pose option is off unless asked for.
 
 ```bash
 uv run scripts/hf_sync.py pull --repo g3a/crosswatch-artifacts --what cache,pose    # keypoints, no videos needed
@@ -320,21 +320,18 @@ Pose-specific models (3-seed ensembles; Δ vs `opt_transformer_motion-depth_ens`
 | pose-only ST-GCN | 0.547 | 0.484 | 0.660 | 0.424 | pose as a standalone cue |
 | pose-only ST-GCN + behaviour labels (exploratory, commit `e664b0c`) | 0.396 | 0.464 | 0.668 | 0.450 | recognises looking (val AUC 0.79), walking (0.78) |
 | stack: best model + ST-GCN | 0.886 | 0.806 | 0.935 | **0.852** | AP +0.018; +0.018 vs a pose-free stack (p 0.01) |
-| distilled student, motion+depth only, single model | 0.885 | 0.804 | 0.933 | 0.833 | ensemble accuracy at 1/3 the cost, no YOLO |
+| distilled student, motion+depth only, single model | 0.885 | 0.804 | 0.933 | 0.833 | ensemble accuracy at 1/3 the cost; same with a pose-free teacher |
 
-- Pose gives more consistent training (half the seed spread of motion only), better ranking (AUC +0.002 with
-  motion, p = 0.03; AP +0.018 when stacked) and recognisable behaviour cues; feet (knees, ankles, stride) are the most
-  informative body part. Accuracy and F1 stay within noise of motion + depth, which already carries most of the
-  1–2 s crossing intent; with depth present, single models with pose vary more across seeds (± 0.013 vs ± 0.005),
-  and the 10-seed ensemble with pose has the highest accuracy (0.885).
-- Temporally cleaned keypoints (`scripts/pose_jitter.py`, `run_pose_smooth.sh`) improve the full motion + depth + pose
-  model by +0.004 accuracy and F1 (p < 0.05): it then matches motion + depth (0.880) with the smallest seed spread of
-  all (± 0.004), and pose's AUC gain over motion doubles to +0.004 (p < 0.01). Stronger smoothing (window 7, Kalman) and feet-only
-  variants did not beat this light filter on validation (`run_pose_smooth_sweep.sh`).
+- **Outcome: pose does not raise accuracy.** With motion + depth, cleaned pose gives the same accuracy (0.880 vs
+  0.880, p = 0.69); all four 10-seed ensembles are within noise. Pose slightly improves ranking (AUC +0.004 over
+  motion with cleaned keypoints, p < 0.01; AP +0.018 when an ST-GCN is stacked, p = 0.01) and makes seeds somewhat
+  more consistent, at ~27 ms of YOLOv8 per pedestrian per frame. p-values are not corrected for multiple comparisons.
+- Temporal clean-up halves keypoint jitter; stronger smoothing (window 7, Kalman) and feet-only variants did worse on
+  validation (`run_pose_smooth_sweep.sh`).
 - Depth gives single models +0.007 accuracy and F1 over motion only (p < 0.05) and the narrowest seed spread; an
   exploratory late-fusion gate test (commit `e664b0c`) supports the recipe's gate starting at 0.
-- Distillation compresses the ensemble into one model (~1.6 ms vs ~5 ms) at the same accuracy; the pose model's extra
-  ranking information stays with the pose model, which costs YOLO at inference (~27 ms per pedestrian per frame).
+- Distillation compresses the ensemble into one model (~1.6 ms vs ~5 ms) at the same accuracy; a pose-free teacher
+  gives the same student, so this gain comes from ensembling, not pose.
 - Body language (`scripts/pose_timeline.py`, `figures/fig_pose_timeline.png`): crossers mostly wait at the kerb
   while non-crossers walk past, so trajectory separates them strongly; crossers' legs start moving before their box
   does (leg-motion AUC 0.48 at 2.4 s → 0.55 at 1.1 s before the event).

@@ -2,38 +2,42 @@
 
 Branch `feature/pose-estimation` · PIE test set, PAB protocol (3,816 samples from 636 pedestrians) · 12 Dec 2026
 
-## What pose contributes
+## Outcome
 
-1. **Reliable keypoints on the labelled pedestrian.** YOLOv8 finds a skeleton in 89–94% of frames (PAB's OpenPose
-   files: ~40%), on the annotated person every time.
-2. **Temporally cleaned keypoints.** YOLOv8 runs frame by frame, so raw joints jitter by ~2 px. Fixing left/right
-   swaps, filling short gaps and smoothing over time halves the jitter. With cleaned keypoints the full
-   motion + depth + pose model gains +0.004 accuracy and F1 (p < 0.05), matches motion + depth on accuracy (0.880)
-   with the smallest seed spread of any configuration (± 0.004), and pose's AUC gain over motion doubles to +0.004
-   (p < 0.01). See [Temporal consistency of the keypoints](#temporal-consistency-of-the-keypoints).
-3. **More consistent training.** Over 10 seeds, motion + pose models vary about half as much as motion-only models
-   (accuracy ± 0.008 vs ± 0.014), a smaller version of the stabilising effect depth has.
-4. **Better ranking.** Adding pose to motion raises AUC by +0.002 (p = 0.03, 10 seeds). A separate pose model
-   (ST-GCN) stacked onto the best model raises average precision by +0.018, also against a pose-free control
-   (p = 0.01).
-5. **Real behaviour cues.** From keypoints alone, the pose model recognises looking at traffic (AUC 0.79) and
-   walking (0.78) when trained with PIE's behaviour labels.
-6. **Feet carry the most signal.** Knees, ankles and stride are the most informative and most stable body part.
-7. **Highest-accuracy ensemble.** The 10-seed motion + depth + pose ensemble has the highest accuracy of the four
-   input combinations (0.885), within noise of the others.
-8. **Interpretability.** Every shared demo video now shows the skeleton the model sees for each pedestrian, and the
-   keypoints show that crossers' legs start moving before their box does (see
-   [Body language before crossing](#body-language-before-crossing)).
-9. **A cheaper deployable model.** Distilling the pose-aware ensemble gives one network with ensemble-level
-   accuracy at ~1/3 of the cost.
+**Pose does not raise accuracy** over motion + depth: with cleaned keypoints both reach 0.880 (10 seeds, p = 0.69),
+and YOLOv8 costs ~27 ms per pedestrian per frame. Pose was therefore left out of the later traffic and box-geometry
+work on `main` and out of the final model. The gains below (ranking, seed stability, stacking AP) are real but small.
 
-**In one line:** pose adds behavioural cues, more consistent training and better ranking, and with temporally cleaned
-keypoints it joins motion + depth without any accuracy cost; accuracy and F1 stay within noise of the motion + depth
-model, which already captures most of the 1–2 s crossing intent from trajectory, ego
-speed and depth.
+| Result | Source |
+|---|---|
+| Keypoint examples on PIE | `scripts/extract_pose.py --vis`, then `scripts/make_pose_examples.py` |
+| 10-seed comparison of motion, depth and pose | `docs/results/pose/pose_smooth_vs_motion.md`, `pose_smooth_vs_depth.md`, `fair_seeds.md` |
+| Body language before crossing | `figures/fig_pose_timeline.pdf`, `docs/results/pose/pose_timeline.md` |
+| Keypoint clean-up variants | `docs/results/pose/pose_smooth_sweep_val.md`, `pose_jitter.md` |
+| ST-GCN, stacking and distillation | `docs/results/pose/pose_stack*.md`, `pose_distill*.md` |
+| Body parts, RTMPose, gate test | `docs/results/pose/pose_ablation.md`, this file, `gate_test.md` |
+| p-values | `scripts/bootstrap_compare.py` (pedestrian-level paired bootstrap) |
 
-Our existing models are unchanged: retraining the best configuration with `main` and with this branch gives
-identical test predictions (max difference 0.0), and the branch merges into `main` with no conflicts.
+## What pose adds, and what it does not
+
+- **Keypoints on the labelled pedestrian.** YOLOv8 finds a skeleton in 89–94% of frames (PAB's OpenPose files:
+  ~40%), always on the annotated person.
+- **Slightly better ranking.** With cleaned keypoints, pose raises AUC over motion alone by +0.004 (p < 0.01). A
+  separate pose-only ST-GCN stacked onto the best model raises AP by +0.018 against a pose-free stacking control
+  (p = 0.01); accuracy and F1 do not change.
+- **Somewhat more consistent seeds.** Accuracy spread over 10 seeds: motion ± 0.014, motion + cleaned pose ± 0.010.
+- **No accuracy gain.** With motion + depth, cleaned pose gives the same accuracy (0.880 vs 0.880, p = 0.69). With
+  raw keypoints it was slightly worse (−0.003, p = 0.01). All four 10-seed ensembles are within noise of each other.
+- **Cost.** YOLOv8m adds ~27 ms per pedestrian per frame at inference.
+- **Descriptive signal.** Crossers' legs start moving before their box does, and knees, ankles and stride are the most
+  informative body parts, but the box trajectory already separates crossers from non-crossers much better.
+
+p-values are from a pedestrian-level paired bootstrap and are not corrected for the ~20 comparisons on this branch,
+so single results near p = 0.05 should be read as suggestive.
+
+At the time of these runs, retraining the best configuration of `main` with and without this branch gave identical
+test predictions (max difference 0.0), and every pose option is off unless asked for. `main` has since added the
+scene-context inputs; merging now would conflict in four files, which is one reason pose stays on this branch.
 
 ## What was built
 
@@ -71,15 +75,16 @@ scores every seed at its own threshold, so no single decision threshold drives t
 - **Depth with motion:** accuracy +0.007 (p < 0.01) and F1 +0.007 (p 0.04) for single models, and the narrowest
   seed spread of all.
 - **Pose with motion + depth:** with raw keypoints, single models are 0.003 lower in accuracy (p 0.01) and vary more
-  (± 0.013 vs ± 0.005); as a 10-seed ensemble this combination has the highest accuracy (0.885). With cleaned
+  (± 0.013 vs ± 0.005); its 10-seed ensemble reaches 0.885, within noise of
+  the others (p ≥ 0.07). With cleaned
   keypoints the gap closes: accuracy +0.001 (p 0.69), AUC +0.001 and AP +0.003 vs motion + depth, and the smallest
   seed spread of all (± 0.004).
-- **Cleaned pose with motion:** AUC +0.004 vs motion only (p < 0.01), twice the gain of raw keypoints.
+- **Cleaned pose with motion:** AUC +0.004 vs motion only (p < 0.01; raw keypoints: +0.002).
 - **Ensembles:** averaging 10 models smooths out run-to-run variation, and all four ensembles are within noise of
   each other (p ≥ 0.07).
 
 Earlier 3-seed ensemble comparisons in this branch moved by about ± 0.01 depending on where each ensemble's
-threshold landed; the 10-seed, seed-averaged numbers above are the ones to report.
+threshold landed; the 10-seed, seed-averaged numbers above are the reliable ones.
 
 ## Temporal consistency of the keypoints
 
@@ -180,7 +185,7 @@ Motion + depth + one body part, F1 and accuracy averaged over 3 seeds. Without p
 | Pose-only ST-GCN | 0.547 | 0.484 | 0.660 | 0.424 | pose as a standalone cue |
 | Best model + ST-GCN (stacked) | 0.886 | 0.806 | 0.935 | **0.852** | AP +0.018 (p 0.11); +0.018 vs a pose-free stack (p 0.01) |
 | Best model + ST-GCN + pose-only Transformer | 0.882 | 0.799 | 0.936 | **0.864** | AP +0.030 (p 0.04) |
-| Distilled student, single model, no pose input | 0.885 | 0.804 | 0.933 | 0.833 | ensemble-level accuracy at 1/3 the cost |
+| Distilled student, single model, no pose input | 0.885 | 0.804 | 0.933 | 0.833 | ensemble-level accuracy at 1/3 the cost; a pose-free teacher gives the same |
 
 The stacked models rank pedestrians better (higher AP). The distilled student keeps the ensemble's accuracy without
 running YOLO; the extra ranking information stays with the pose model itself. About 6–10 comparisons were tested
@@ -247,7 +252,7 @@ Per prediction, Apple M-series GPU, batch size 1. Depth is needed by every optio
 
 ## How to use it
 
-Once the branch is pushed and the pose cache is on Hugging Face, no videos or YOLO are needed:
+With the keypoint cache from the team's Hugging Face artifacts, no videos or YOLO are needed:
 
 ```bash
 git checkout feature/pose-estimation && uv sync
