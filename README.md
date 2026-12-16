@@ -326,6 +326,34 @@ Cloud L4, seeds 0,1,2. The motion + depth rerun matches `opt_transformer_motion-
 
 Full tables: `docs/results/context_cloud.md` (cloud) and `docs/results/context_results.md` (laptop, 5 seeds).
 
+## Pose estimation (unmerged branch)
+
+We also tried body pose as an input. The code, runs and full results are on the
+[`feature/pose-estimation`](https://github.com/OGaCu/crosswatch/tree/feature/pose-estimation) branch; start with
+[`docs/pose_summary.md`](https://github.com/OGaCu/crosswatch/blob/feature/pose-estimation/docs/pose_summary.md).
+YOLOv8m-pose runs on each annotated pedestrian box (skeleton found in 89–94% of frames, vs ~40% for PAB's OpenPose
+files), the keypoints are cleaned over the 16 observed frames, and a `pose` group (70 values per frame) enters the
+gated stream like `depth`.
+
+Ablation: Transformer, `--opt`, 10 seeds per row, test set, cleaned keypoints. Run on a laptop GPU before the scene
+context work, so the motion + depth row differs slightly from the cloud table above.
+
+| inputs | acc ↑ (seed std) | F1 ↑ | AUC ↑ | 10-seed ensemble acc ↑ |
+|---|---|---|---|---|
+| motion | 0.873 (0.014) | 0.790 | 0.930 | 0.881 |
+| motion, pose | 0.876 (0.010) | 0.793 | 0.934 | 0.879 |
+| motion, depth | 0.880 (0.005) | 0.797 | 0.931 | 0.882 |
+| motion, depth, pose | 0.880 (0.004) | 0.796 | 0.932 | 0.883 |
+
+- **No accuracy gain.** With motion + depth, pose gives the same accuracy (0.880, pedestrian bootstrap p = 0.69).
+  Pose slightly improves ranking on motion alone (AUC +0.004, p < 0.01) and makes seeds a little more consistent.
+  A separate pose-only ST-GCN stacked on top raises AP 0.834 → 0.852, +0.018 over a pose-free stacking control
+  (p = 0.01), but not accuracy or F1.
+- **Not worth the cost.** YOLOv8m adds ~27 ms per pedestrian per frame (laptop GPU) on top of the crossing model,
+  and `ultralytics` would change everyone's environment.
+- **Why it is not merged.** It does not change the decisions, so the final model (`cloud_final`) does not use it and
+  `main` stays exactly the code behind the results above. Pose was not retested together with the scene context.
+
 ## Protocol (PedestrianActionBenchmark, WACV 2021)
 
 16 observed frames · last one 30–60 frames (1–2 s) before the crossing event · windows every 6 frames ·
