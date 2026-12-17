@@ -94,13 +94,15 @@ Each box is one module: **bold** = script / module, then what it writes (shapes 
 ```mermaid
 flowchart LR
   subgraph RAW["Raw data"]
-    A["PIE annotations (XML)<br/>boxes · OBD speed · crossing label · occlusion tags"]
+    A["PIE annotations (XML)<br/>pedestrian boxes · crossing label · occlusion tags"]
+    TA["PIE traffic + vehicle annotations (XML)<br/>traffic lights + state · crosswalks · signs<br/>vehicles · other pedestrians · OBD / GPS / IMU"]
     V["PIE videos (MP4)<br/>53 clips · 1920×1080 · 30 fps"]
     H["HF pie-pedestrian-depth (parquet)<br/>per-pedestrian metric depth + lateral offset"]
     P["PAB OpenPose keypoints (pkl)"]
   end
 
   A --> S["<b>crosswatch/samples.py</b><br/>samples_split.npz<br/>frames (16) · bbox (16,4) px · speed (16) km/h<br/>occlusion (16) · label 0/1 · tte"]
+  TA --> S
 
   S --> CR["<b>extract_crops.py</b><br/>crops112/<br/>one 112×112 crop per (frame, ped)"]
   V --> CR
@@ -108,10 +110,13 @@ flowchart LR
   V --> DI
   S --> DE["<b>crosswatch/depth.py</b><br/>depth_split.npz<br/>raw (16,4): depth, p10, lateral m, valid"]
   H --> DE
+  S --> CX["<b>crosswatch/context.py</b><br/>context_split.npz<br/>traffic (16,16) · ego (16,9) · pdm (16,6)<br/>+ future (12) · fspeed (6): aux targets"]
+  TA --> CX
 
-  S --> DS["<b>crosswatch/data.py</b><br/>CrossingDataset<br/>dict of input groups, each (16, D)<br/>+ label"]
+  S --> DS["<b>crosswatch/data.py</b><br/>CrossingDataset<br/>dict of input groups, each (16, D)<br/>+ label (+ future targets)"]
   DI --> DS
   DE --> DS
+  CX --> DS
   S --> PD["<b>crosswatch/pcpa_data.py</b><br/>crops (16,112,112,3) · pose (16,36)<br/>box (16,4) · speed (16,1) + label"]
   CR --> PD
   P --> PD
@@ -129,19 +134,25 @@ flowchart LR
 ```
 
 1. **Sample index** (`data/cache/samples_{train,val,test}.npz`): every model trains and is tested on these exact samples.
-   One sample = one pedestrian, 16 frames (0.53 s) of boxes + ego speed + occlusion tags; label = does this
+   One sample = one pedestrian, 16 frames (0.53 s) of boxes + ego speed (vehicle OBD) + occlusion tags; label = does this
    pedestrian cross, with the last observed frame 1–2 s before the crossing event.
 2. **Video → features**: clips are decoded once, straight from MP4, with no frame extraction. Only frames used by a sample are read.
    - `crops112/`: tight pedestrian crops for PCPA
    - `dinov2_vits14/`: per frame, a pedestrian crop, a 2× context crop and a whole-scene embedding (frozen encoder)
    - `depth_{split}.npz`: per-pedestrian metric depth looked up from the HF parquet (geometry columns only, never its labels)
-3. **Models** read the cached features, never the video.
-4. **Predictions** all use one CSV format, and `compare.py` / `demo.py` work from those CSVs alone.
+3. **Annotations → scene context** (`uv run python -m crosswatch.context`, ~20 s, no video needed):
+   `context_{split}.npz` holds the `traffic`, `ego` and `pdm` groups, built from PIE's traffic-object, vehicle and
+   pedestrian annotations on the 16 observed frames only. It also holds the next-1 s targets for `--traj-aux`
+   (`future`, `fspeed`), which are training targets only and never inputs. Static per-pedestrian attributes
+   (`intention_prob`, `crossing_point`, `critical_point`, …) are never read.
+4. **Models** read the cached features, never the video.
+5. **Predictions** all use one CSV format, and `compare.py` / `demo.py` work from those CSVs alone.
 
 ## Input groups: what each one means
 
-`train.py --inputs` picks any subset of five groups. Each is a per-frame vector over the 16 observed frames.
+`train.py --inputs` picks any subset of eight groups. Each is a per-frame vector over the 16 observed frames.
 Occlusion tags are loaded but **never fed to a model**; they are only used to split the results into visible/occluded.
+The final model (`cloud_final`) uses `motion,depth,traffic,pdm` with `--opt --traj-aux 0.5`.
 
 ```mermaid
 flowchart LR
@@ -159,6 +170,12 @@ flowchart LR
     D3["log time-to-contact (depth ÷ ego speed)<br/>· log time to reach the path"]
     D4["valid flag (depth found for this frame)"]
   end
+  subgraph CTX["traffic (16, 16) · ego (16, 9) · pdm (16, 6): scene context from PIE annotations"]
+    direction TB
+    C1["traffic: lights red / green (any, largest)<br/>· pedestrian signal · crosswalk near the feet<br/>· signs · vehicles · nearby / standing pedestrians<br/>· ego stopped × (red − green)"]
+    C2["ego: IMU acceleration + gyro (x, y, z)<br/>· heading change · GPS speed + its change"]
+    C3["pdm: box offset from the image centre line<br/>· displacement · movement towards the centre<br/>· feet height · box-area ratio"]
+  end
   subgraph VIS["ped / ctx / scene (16, 768) each: what things look like (frozen DINOv2 ViT-S/14)"]
     direction TB
     V1["ped: tight pedestrian crop<br/>(pose, orientation, appearance)"]
@@ -166,21 +183,59 @@ flowchart LR
     V3["scene: whole frame at 448×252<br/>(road layout, traffic, signals)"]
     V4["each = [CLS token, mean patch token]<br/>--opt: PCA to 48 whitened dims, fit on train"]
   end
-  MOT --> ENC
-  DEP --> ENC
-  VIS --> ENC
-  ENC["<b>FusionEncoder</b>, per frame and group:<br/>LayerNorm → Linear → GELU → + group embedding<br/>sum over groups → LayerNorm → (16, d_model)"]
-  ENC --> T["GRU (last state)<br/>or Transformer (CLS token)"]
-  T --> O["logit → P(cross within 1–2 s)"]
+  MOT --> BASE
+  MOT --> AUX
+  DEP --> AUX
+  CTX --> AUX
+  VIS --> AUX
+  BASE["<b>base stream</b> (--base, default motion)<br/>FusionEncoder → GRU / Transformer<br/>no group dropout, no noise"]
+  AUX["<b>gated stream</b>: all chosen groups<br/>FusionEncoder → GRU / Transformer<br/>group dropout 0.3 + noise 0.1 on non-base groups"]
+  BASE --> SUM["logit = base + gate · aux<br/>(gate starts at 0)"]
+  AUX --> SUM
+  SUM --> O["P(cross within 1–2 s)"]
+  BASE -.->|"--traj-aux, training only"| TJ["head: next 1 s of pedestrian<br/>offsets + ego speed (smooth L1)"]
 ```
+
+**FusionEncoder**, per frame and group: LayerNorm → Linear → GELU → + group embedding; sum over groups → LayerNorm
+→ (16, d_model). Then a GRU (last state) or a Transformer (CLS token). The diagram shows `--opt` (late fusion). Without
+`--opt` (v1, `--fusion early`) there is one stream: all groups through a single FusionEncoder and a single GRU or Transformer.
 
 | group | source | dims | in plain words |
 |---|---|---|---|
 | `motion` | sample index (annotated boxes + vehicle OBD) | 9 | trajectory of the pedestrian's box in the image and the ego vehicle's speed |
 | `depth` | HF `DJPAUL25/pie-pedestrian-depth` (Depth Anything V2-S) | 8 | how far away the pedestrian is in metres, how far from the car's path, and how soon either closes |
+| `traffic` | PIE traffic-object + pedestrian annotations | 16 | is the light red or green, is a pedestrian signal on, is a crosswalk at the pedestrian's feet, are there crossing / stop signs, how many vehicles and nearby (standing) pedestrians, and red-minus-green while the ego car is stopped |
+| `ego` | PIE vehicle annotations (IMU, GPS) | 9 | how the ego car accelerates and turns, beyond the OBD speed in `motion` |
+| `pdm` | sample index (annotated boxes) | 6 | where the box sits relative to the image centre line (roughly the ego lane) and whether it moves towards it |
 | `ped` | DINOv2 on the tight box crop | 768 (48 with PCA) | the pedestrian's appearance: body pose, facing, head turn |
 | `ctx` | DINOv2 on a 2× crop around the box | 768 (48 with PCA) | the local surroundings: kerb, crosswalk, other people |
 | `scene` | DINOv2 on the whole frame | 768 (48 with PCA) | the global road scene |
+
+<details>
+<summary>The 16 <code>traffic</code> features, in order (<code>crosswatch/context.py</code>)</summary>
+
+"Lights" are PIE's regular and transit traffic lights; pedestrian signals are counted separately. Light states come
+from PIE's per-frame `state` annotation (red / yellow / green / undefined).
+
+| # | feature |
+|---|---|
+| 1–2 | any light red · any light green |
+| 3–4 | largest light (by box area) is red · is green |
+| 5 | number of lights, log(1 + n) / 2 |
+| 6–7 | a pedestrian signal is green · is red |
+| 8 | a crosswalk is annotated in the frame |
+| 9 | distance from the pedestrian's feet to the nearest crosswalk, in box heights, log(1 + d) / 2.4, capped at 10 |
+| 10 | feet inside a crosswalk (distance < 0.05 box heights) |
+| 11 | a pedestrian-crossing sign (blue, yellow, white or text) |
+| 12 | a stop sign |
+| 13 | number of annotated vehicles in the frame, log(1 + n) / 2 |
+| 14 | other pedestrians within 3 box heights horizontally, log(1 + n) / 2 |
+| 15 | how many of those moved less than 0.2 box heights over the last 15 frames, log(1 + n) / 2 |
+| 16 | ego stopped (OBD speed < 1 km/h) × (feature 1 − feature 2) |
+
+On the training set, a red light is visible in the last observed frame for 43% of crossers vs 6% of non-crossers.
+These are ground-truth annotations; a deployed system would need a traffic-light detector and a state classifier.
+</details>
 
 PCPA (`train_pcpa.py`) uses its own inputs: crops (16,112,112,3) through C3D, OpenPose (16,36), box (16,4), speed (16,1).
 
@@ -219,7 +274,8 @@ model and only uses the extra groups to the extent they lower the training loss.
 | `train_pcpa.py --image-mode crops` | PCPA as the paper describes it | crops, pose, box, speed |
 | `train.py --model gru` | matched baseline (v1) | DINOv2 ped / context / scene + motion |
 | `train.py --model transformer` | temporal attention (v1) | same as GRU |
-| `train.py --opt --inputs …` | regularised recipe (optimize branch), GRU or Transformer | any subset of `ped,ctx,scene,motion,depth` |
+| `train.py --opt --inputs …` | regularised recipe (optimize branch), GRU or Transformer | any subset of `ped,ctx,scene,motion,depth,traffic,ego,pdm` |
+| `train.py --opt --inputs motion,depth,traffic,pdm --traj-aux 0.5` | final model (`cloud_final`): + scene context and a training-only trajectory head | motion, depth, traffic, pdm |
 
 v1 ablations: `train.py --inputs ped,motion` (any subset); `bash scripts/run_ablations.sh` runs the standard set for
 both models × 3 seeds → `runs/ablations.md`. `depth` data is research-only licensed
@@ -315,7 +371,7 @@ Cloud L4, seeds 0,1,2. The motion + depth rerun matches `opt_transformer_motion-
 | **+ traffic, pdm, `--traj-aux 0.5`** | **0.900** | 0.830 | 0.951 | +0.026 [+0.002, +0.052] | 8.6 |
 | + traffic, ego, pdm, `--traj-aux 0.5` | 0.892 | 0.825 | **0.952** | +0.021 [+0.002, +0.043] | 9.0 |
 
-- **Traffic gives the robust gain.** Accuracy on stopped-ego samples rises 0.825 → 0.876–0.886, and missed crossings
+- **Traffic gives the robust gain.** In the three traffic rows without `ego`, accuracy on stopped-ego samples rises 0.825 → 0.876–0.886, and missed crossings
   fall from 168 to 109–150. A red light is visible for 43% of crossers vs 6% of non-crossers (train).
 - **Trajectory aux, pdm and ego** each change scores within seed noise. Traffic in the ungated base stream
   (`--base motion,traffic`) did not help (laptop ablation: `docs/results/context_results.md`).
