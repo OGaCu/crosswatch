@@ -3,6 +3,43 @@
 Predict whether a pedestrian will start crossing **1–2 s ahead**, from 0.5 s of dashcam video (PIE dataset).
 Everything is PyTorch and runs on CUDA, Apple Silicon (MPS) or CPU.
 
+## Overview
+
+**Problem.** A driver-assistance system has to know a pedestrian will step onto the road *before* they do. CrossWatch
+looks at a pedestrian for 0.5 s (16 frames at 30 fps) of dashcam video and predicts whether they will start crossing
+1–2 s after the last observed frame. Data and protocol: the PIE dataset with the PedestrianActionBenchmark (PAB,
+WACV 2021) splits and windowing, so results compare directly with PCPA and the other published baselines.
+
+**Approach.**
+
+1. **Baseline:** a verified PyTorch port of PCPA (C3D on crops + pose + box + speed), trained with the paper recipe.
+2. **Inputs as feature groups,** each a per-frame vector over the 16 frames: `motion` (box trajectory + ego speed),
+   `depth` (metric distance to the pedestrian and to the car's path), `ped` / `ctx` / `scene` (frozen DINOv2
+   appearance embeddings) and scene context from PIE annotations (`traffic` lights / crosswalks / signs / nearby road
+   users, `ego`, `pdm`).
+3. **Model:** a small GRU or Transformer over the fused groups, trained with a regularisation recipe (`--opt`):
+   late fusion (a motion-only model plus a gated stream for everything else), group dropout, EMA, early stopping on
+   validation loss and a validation-tuned threshold.
+4. **Evaluation:** every model writes one prediction CSV per split and is scored by the same code (`crosswatch/metrics.py`),
+   with 3 seeds, seed ensembles, and breakdowns by time-to-event, occlusion and ego state.
+
+**Findings.** Trajectory + ego speed with the regularised recipe already beats PCPA; DINOv2 appearance features
+overfit and do not help; metric depth helps a little; scene context (above all traffic lights while the ego car is
+stopped) gives the largest gain, to **acc 0.900 / F1 0.830** vs PCPA's 0.86 / 0.77.
+
+**Repository layout.**
+
+| path | contents |
+|---|---|
+| `crosswatch/` | library: config and protocol, sample index, features (context, depth, video), datasets, models, PCPA port, metrics |
+| `scripts/` | command-line steps: feature extraction, training, ensembles, comparison tables, figures, demo videos, cloud runs |
+| `notebooks/crosswatch_end_to_end.ipynb` | the whole pipeline run end to end, with results and plots |
+| `tests/` | `check_samples.py`: our sample index equals PAB's windowing |
+| `docs/`, `results.md`, `figures/` | result tables, reproducibility notes, report figures |
+| `demo/` | preview clips of the models on PIE test videos |
+| `reference/` | original PAB TensorFlow code, kept as a record only (never run) |
+| `metric_depth_network/` | git submodule: the depth network behind the HF depth dataset |
+
 **Headline (test set):** adding scene context (traffic lights, crosswalks, signs, nearby road users) to the
 regularised Transformer on trajectory + ego speed + metric depth reaches **acc 0.900 · F1 0.830 · AUC 0.951 ·
 auc_pab 0.890** (`cloud_final`, 3-seed ensemble), up from 0.884 / 0.804 / 0.934 / 0.872 without context, against
@@ -36,20 +73,65 @@ stopped-car predictions, vs 0.825 without context
 [`demo/previews/`](demo/previews/). To re-render one:
 `uv run scripts/demo_compare.py --video set03/video_0015 --start 2950 --seconds 12 --runs pcpa,cloud_motion-depth_ens,cloud_final_ens --labels "PCPA (baseline),Ours w/o context,Ours (full model)" --panel-width 640`.
 
-## Quickstart
+## Environment setup
 
-The environment is managed with [uv](https://docs.astral.sh/uv/) (`curl -LsSf https://astral.sh/uv/install.sh | sh`
-or `brew install uv`). Python version is pinned in `.python-version`, dependencies in `pyproject.toml` + `uv.lock`.
+**Prerequisites**
+
+| what | needed for | notes |
+|---|---|---|
+| [uv](https://docs.astral.sh/uv/) | everything | `curl -LsSf https://astral.sh/uv/install.sh \| sh` or `brew install uv` |
+| git, unzip, bash | `setup.sh` | clones PIE / PAB code, unzips annotations |
+| Python 3.14 | everything | pinned in `.python-version`; `uv sync` downloads it if missing |
+| GPU (CUDA or Apple MPS) | optional | everything runs on CPU; the final model trains in ~1 min per seed on a laptop CPU |
+| ffmpeg | optional | only for `smoke_test.py --synthetic` |
+| disk | ~1 GB without videos | +74 GB for the PIE videos (PCPA, DINOv2 and demo videos only) |
+
+Network access to github.com (code, annotations) and pypi.org is required; huggingface.co is used for the depth
+features and the DINOv2 / PIE video steps need their own hosts.
+
+**Install and set up**
 
 ```bash
-uv sync                               # .venv with the locked packages (uv fetches Python if needed)
+git clone --recurse-submodules https://github.com/OGaCu/crosswatch.git && cd crosswatch
+uv sync                               # .venv with the locked packages (uv fetches Python 3.14 if needed)
 bash setup.sh                         # code + annotations + sample index (~2 min, no videos needed)
+```
+
+Dependencies live in `pyproject.toml` + `uv.lock` (PyTorch, NumPy, pandas, scikit-learn, OpenCV, Hugging Face hub;
+Jupyter is a dev dependency). Add packages with `uv add <pkg>` (never `pip install`) and commit both files.
+`setup.sh` should end with `train: 4770 samples ... val: 1332 ... test: 3816`, the PAB sample counts.
+
+**Run it end to end**
+
+The notebook [`notebooks/crosswatch_end_to_end.ipynb`](notebooks/crosswatch_end_to_end.ipynb) runs the whole
+pipeline without the videos: environment check → setup → scene context (+ depth when Hugging Face is reachable) →
+trajectory-only baseline and the final model, 3 seeds each → seed ensembles → comparison with PCPA → breakdown plots →
+inference from a saved checkpoint. It is committed with its outputs (a CPU-only run on 4 cores, about 5 minutes).
+
+```bash
+uv run --with jupyterlab jupyter lab notebooks/crosswatch_end_to_end.ipynb       # interactive
+uv run jupyter nbconvert --to notebook --execute --inplace notebooks/crosswatch_end_to_end.ipynb   # headless
+```
+
+The same final model from the command line:
+
+```bash
+uv run python -m crosswatch.depth     # metric depth from Hugging Face (~100 MB)
+uv run python -m crosswatch.context   # scene context from the annotations (~20 s)
+uv run scripts/train.py --model transformer --opt --seeds 0,1,2 --name final \
+  --inputs motion,depth,traffic,pdm --traj-aux 0.5
+uv run scripts/ensemble.py --prefix final && uv run scripts/compare.py --runs final_ens
+```
+
+**Video pipeline check** (PCPA, DINOv2, demo video):
+
+```bash
 uv run scripts/smoke_test.py          # whole pipeline on 3 clips (~4 GB download), prints PASSED
 ```
 
 `uv run scripts/smoke_test.py --synthetic` skips the download and uses fake clips: a plumbing check only, the scores mean nothing.
 
-Full run:
+Full run with the videos:
 
 ```bash
 bash scripts/download_clips.sh        # 53 clips, ~74 GB
